@@ -1,0 +1,268 @@
+/**
+ * fake-opencode.test.js
+ * ---------------------------------------------------------------------------
+ * Verifica el nuevo payload de `agent:prompt` (adjuntos + agente) SIN invocar a
+ * OpenCode real y SIN hacer llamadas al modelo.
+ *
+ * Cubre dos caminos:
+ *  1. (raw argv) `ProcessManager` arma exactamente los argumentos esperados:
+ *     `run --agent <agente> --thinking --print-logs [--continue] --file <tmp> "<msg>"`.
+ *     Inyectamos un `spawnFn` falso que solo registra los argumentos.
+ *  2. (quoting) `spawnCommand` entrega intactos los argumentos al proceso hijo
+ *     (incluidas rutas con espacios y mensajes con comillas). Usamos un
+ *     `fake-opencode.js` que imprime sus argumentos en JSON.
+ *
+ * Uso: `node scripts/fake-opencode.test.js`
+ */
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { EventEmitter } from 'node:events';
+
+import { ProcessManager, MAIN_TARGET } from '../src/processManager.js';
+import { spawnCommand } from '../src/spawnCommand.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const FAKE_SCRIPT = path.join(__dirname, 'fake-opencode.js');
+const PROJECT_CWD = 'C:\\Proyectos\\demo';
+const WORKSPACE = 'C:\\Proyectos\\vega-dashboard';
+
+// Contadores simples para el resumen final.
+let passed = 0;
+let failed = 0;
+
+/** Ejecuta un paso del test y reporta PASS/FAIL sin frenar los siguientes. */
+async function step(label, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`PASS  ${label}`);
+  } catch (err) {
+    failed += 1;
+    console.log(`FAIL  ${label}`);
+    console.log(`      ${err.message}`);
+  }
+}
+
+/**
+ * Crea un `spawnFn` falso que registra cada llamada y devuelve un child falso
+ * (un EventEmitter con stdout/stderr). Así inspeccionamos los argumentos sin
+ * lanzar ningún proceso real.
+ */
+function createRecordingSpawn() {
+  const calls = [];
+  const spawnFn = ({ command, args, cwd }) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.stderr.setEncoding = () => {};
+    child.kill = () => {};
+    calls.push({ command, args, cwd, child });
+    return child;
+  };
+  return { calls, spawnFn };
+}
+
+/** Espera (con timeout) a que un archivo deje de existir. */
+async function waitForFileRemoval(filePath, timeoutMs = 1500) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      await fs.access(filePath);
+    } catch {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+/** Lanza `node fake-opencode.js <args...>` y devuelve los argumentos parseados. */
+function runFakeOpenCode(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawnCommand({
+      command: process.execPath,
+      args: [FAKE_SCRIPT, ...args],
+      cwd: process.cwd()
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (data) => { stdout += data; });
+    child.stderr.on('data', (data) => { stderr += data; });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code !== 0) {
+        reject(new Error(`fake opencode exited with ${code}: ${stderr.trim()}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout.trim()));
+      } catch {
+        reject(new Error(`fake opencode returned invalid JSON: ${stdout.trim()}`));
+      }
+    });
+  });
+}
+
+// Estado compartido entre pasos.
+const A = createRecordingSpawn();
+const pmA = new ProcessManager({ maxConcurrency: 10, spawnFn: A.spawnFn });
+let tmpFile = null;
+
+console.log('=== fake-opencode test: agent:prompt (attachments + agent) ===\n');
+
+await step('proyecto: args base con --agent gentle-ai-worker y --file <tmp>', async () => {
+  const imageBytes = 'fake-image-bytes';
+  const result = await pmA.runPrompt({
+    projectId: 'proj-1',
+    cwd: PROJECT_CWD,
+    message: 'hola mundo "con comillas"',
+    attachments: [{ name: 'shot.png', mime: 'image/png', dataBase64: Buffer.from(imageBytes).toString('base64') }]
+  });
+
+  assert.equal(result.ok, true, `runPrompt falló: ${result.error}`);
+  assert.equal(A.calls.length, 1);
+
+  const call = A.calls[0];
+  assert.equal(call.command, 'opencode');
+  assert.equal(call.cwd, PROJECT_CWD);
+  assert.deepEqual(
+    call.args.slice(0, 5),
+    ['run', '--agent', 'gentle-ai-worker', '--thinking', '--print-logs']
+  );
+
+  const fileIdx = call.args.indexOf('--file');
+  assert.ok(fileIdx > 0, 'debe aparecer --file');
+  tmpFile = call.args[fileIdx + 1];
+  assert.ok(path.isAbsolute(tmpFile), 'la ruta del adjunto debe ser absoluta');
+  assert.ok(
+    path.resolve(tmpFile).startsWith(path.resolve(os.tmpdir(), 'vega-dashboard')),
+    'el adjunto debe vivir en os.tmpdir()/vega-dashboard'
+  );
+  assert.equal(call.args.at(-1), 'hola mundo "con comillas"');
+
+  const written = await fs.readFile(tmpFile);
+  assert.equal(written.toString(), imageBytes, 'el contenido del temporal debe coincidir');
+});
+
+await step('proyecto: --continue en el segundo prompt', async () => {
+  A.calls[0].child.emit('exit', 0, null);
+  assert.equal(await waitForFileRemoval(tmpFile), true, 'el temporal debe borrarse al terminar');
+
+  const result = await pmA.runPrompt({ projectId: 'proj-1', cwd: PROJECT_CWD, message: 'segundo' });
+  assert.equal(result.ok, true, `runPrompt falló: ${result.error}`);
+  assert.equal(result.continued, true);
+
+  const call = A.calls[1];
+  assert.deepEqual(
+    call.args.slice(0, 6),
+    ['run', '--agent', 'gentle-ai-worker', '--thinking', '--print-logs', '--continue']
+  );
+  assert.equal(call.args.at(-1), 'segundo');
+});
+
+await step('__main__: usa --agent gentle-orchestrator y el cwd del workspace', async () => {
+  A.calls[1].child.emit('exit', 0, null);
+  const result = await pmA.runPrompt({ projectId: MAIN_TARGET, cwd: WORKSPACE, message: 'hola orquestador' });
+  assert.equal(result.ok, true, `runPrompt falló: ${result.error}`);
+
+  const call = A.calls[2];
+  assert.deepEqual(call.args.slice(0, 3), ['run', '--agent', 'gentle-orchestrator']);
+  assert.equal(call.cwd, WORKSPACE);
+  assert.equal(call.args.at(-1), 'hola orquestador');
+});
+
+await step('agent explícito: sobreescribe el valor por defecto', async () => {
+  A.calls[2].child.emit('exit', 0, null);
+  const result = await pmA.runPrompt({
+    projectId: MAIN_TARGET,
+    cwd: WORKSPACE,
+    message: 'otra',
+    agent: 'mi-agente'
+  });
+  assert.equal(result.ok, true, `runPrompt falló: ${result.error}`);
+  assert.equal(A.calls[3].args[2], 'mi-agente');
+});
+
+await step('busy-check: rechaza una segunda ejecución del mismo objetivo', async () => {
+  A.calls[3].child.emit('exit', 0, null);
+  const one = await pmA.runPrompt({ projectId: 'proj-9', cwd: PROJECT_CWD, message: 'uno' });
+  assert.equal(one.ok, true, `runPrompt falló: ${one.error}`);
+  const two = await pmA.runPrompt({ projectId: 'proj-9', cwd: PROJECT_CWD, message: 'dos' });
+  assert.equal(two.ok, false);
+  assert.match(two.error, /already active/);
+  A.calls[4].child.emit('exit', 0, null);
+});
+
+await step('__main__ no consume cupo: el límite sigue aplicando a proyectos reales', async () => {
+  const B = createRecordingSpawn();
+  const pmB = new ProcessManager({ maxConcurrency: 1, spawnFn: B.spawnFn });
+
+  const real1 = await pmB.runPrompt({ projectId: 'real-1', cwd: PROJECT_CWD, message: 'uno' });
+  assert.equal(real1.ok, true, `runPrompt falló: ${real1.error}`);
+  assert.equal(pmB.activeCount(), 1);
+
+  const main = await pmB.runPrompt({ projectId: MAIN_TARGET, cwd: WORKSPACE, message: 'main' });
+  assert.equal(main.ok, true, `runPrompt falló: ${main.error}`);
+  assert.equal(pmB.activeCount(), 1, '__main__ no debe sumar al cupo');
+
+  const real2 = await pmB.runPrompt({ projectId: 'real-2', cwd: PROJECT_CWD, message: 'dos' });
+  assert.equal(real2.ok, false);
+  assert.match(real2.error, /Concurrency limit/);
+});
+
+await step('adjuntos: rechaza más de 3 y archivos de más de ~8 MB', async () => {
+  const C = createRecordingSpawn();
+  const pmC = new ProcessManager({ maxConcurrency: 0, spawnFn: C.spawnFn });
+
+  const tooMany = await pmC.runPrompt({
+    projectId: 'p-count',
+    cwd: PROJECT_CWD,
+    message: 'm',
+    attachments: [
+      { name: 'a.png', dataBase64: 'AA==' },
+      { name: 'b.png', dataBase64: 'AA==' },
+      { name: 'c.png', dataBase64: 'AA==' },
+      { name: 'd.png', dataBase64: 'AA==' }
+    ]
+  });
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.error, /Too many/);
+
+  const tooLarge = await pmC.runPrompt({
+    projectId: 'p-size',
+    cwd: PROJECT_CWD,
+    message: 'm',
+    attachments: [{ name: 'big.png', dataBase64: Buffer.alloc(9 * 1024 * 1024).toString('base64') }]
+  });
+  assert.equal(tooLarge.ok, false);
+  assert.match(tooLarge.error, /too large/);
+});
+
+await step('quoting (spawnCommand): rutas con espacios y mensajes con comillas llegan intactos', async () => {
+  const quoteDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vega-quote-'));
+  try {
+    const spacedPath = path.join(quoteDir, 'mi imagen.png');
+    await fs.writeFile(spacedPath, 'x');
+    const expected = [
+      'run',
+      '--agent',
+      'gentle-ai-worker',
+      '--thinking',
+      '--print-logs',
+      '--file',
+      spacedPath,
+      'hola "mundo" con espacios'
+    ];
+    const actual = await runFakeOpenCode(expected);
+    assert.deepEqual(actual, expected);
+  } finally {
+    await fs.rm(quoteDir, { recursive: true, force: true });
+  }
+});
+
+console.log(`\nresult: ${failed === 0 ? 'PASS' : 'FAIL'} (${passed} passed, ${failed} failed)`);
+process.exit(failed === 0 ? 0 : 1);

@@ -1,0 +1,86 @@
+/**
+ * server.js
+ * ---------------------------------------------------------------------------
+ * Responsabilidad: punto de entrada del bridge. Crea el servidor HTTP
+ * (Express), monta los endpoints REST y conecta el hub de WebSockets con el
+ * ProcessManager.
+ *
+ * Endpoints REST:
+ *  - GET  /api/health  → { ok: true }
+ *  - POST /api/scan    → { basePath, projects: [...] }
+ *
+ * WebSocket: ws://localhost:<PORT>/ws
+ */
+import http from 'node:http';
+import express from 'express';
+import cors from 'cors';
+
+import { scanProjects } from './src/scanner.js';
+import { ProcessManager } from './src/processManager.js';
+import { createWsHub } from './src/wsHub.js';
+
+// Puerto del bridge (se puede cambiar con la variable PORT).
+const PORT = Number(process.env.PORT) || 8787;
+// Límite de concurrencia inicial (se puede cambiar con MAX_CONCURRENCY).
+const DEFAULT_MAX_CONCURRENCY = Number(process.env.MAX_CONCURRENCY) || 2;
+
+const app = express();
+// Habilitamos CORS para que el frontend (otro puerto) pueda llamar al bridge.
+app.use(cors({ origin: true }));
+app.use(express.json({ limit: '1mb' }));
+
+const server = http.createServer(app);
+
+// El ProcessManager es el dueño de las cámaras y de los procesos hijos.
+const processManager = new ProcessManager({ maxConcurrency: DEFAULT_MAX_CONCURRENCY });
+// El hub comparte el mismo servidor HTTP y usa el ProcessManager.
+const hub = createWsHub({
+  server,
+  processManager,
+  scan: scanProjects
+});
+
+// Chequeo de salud simple.
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+// Escaneo de proyectos. El resultado también se difunde por WebSocket para que
+// todas las pestañas abiertas queden sincronizadas.
+app.post('/api/scan', async (req, res) => {
+  const { basePath } = req.body || {};
+  try {
+    const result = await scanProjects(basePath);
+    hub.broadcast('scan:result', result);
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message || 'Scan failed' });
+  }
+});
+
+// Cualquier otra ruta devuelve 404 en JSON.
+app.use((_req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
+
+server.listen(PORT, () => {
+  console.log(`[vega-bridge] HTTP + WebSocket listening on http://localhost:${PORT}`);
+  console.log(`[vega-bridge] WebSocket endpoint: ws://localhost:${PORT}/ws`);
+  console.log(`[vega-bridge] Max concurrency: ${processManager.maxConcurrency === 0 ? 'unlimited' : processManager.maxConcurrency}`);
+});
+
+/** Apagado ordenado: mata procesos hijos y cierra el servidor. */
+function shutdown() {
+  console.log('[vega-bridge] Shutting down, stopping child processes...');
+  processManager.stopAll();
+  hub.close().finally(() => {
+    server.close(() => process.exit(0));
+    // Red de seguridad por si algún socket mantiene vivo el servidor.
+    setTimeout(() => process.exit(0), 1500).unref();
+  });
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+export { app, server };
