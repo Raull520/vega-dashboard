@@ -6,9 +6,11 @@ el proyecto, cómo se ejecuta y cuáles son las convenciones para contribuir.
 ## 1. Propósito
 
 **Vega Dashboard** es una aplicación web local de monitoreo y orquestación.
-Escanea una carpeta con proyectos, los muestra como tarjetas y permite enviar
-instrucciones a **OpenCode** desde el navegador, viendo la respuesta en vivo en
-la consola de cada tarjeta.
+Escanea una carpeta con proyectos y permite elegir cuáles cargar como
+**módulos** en un shell tipo consola: la barra lateral izquierda lista los
+módulos cargados, la **grilla de cámaras** del centro muestra todos a la vez
+(cada uno con su consola en vivo y su barra de comando), y la consola principal
+al pie sirve para enviar instrucciones a **OpenCode** y ver la respuesta en vivo.
 
 - Corre **en tu máquina** (localhost). No es un servicio en la nube.
 - Usa dos aplicaciones hermanas: un **bridge** (Node/Express/WebSocket) y un
@@ -25,7 +27,7 @@ vega-dashboard/
 │  ├─ server.js                 # Punto de entrada: Express + HTTP + WebSocket
 │  ├─ src/
 │  │  ├─ scanner.js             # Detecta proyectos dentro de una carpeta base
-│  │  ├─ processManager.js      # Administra cámaras activadas y `opencode run`
+│  │  ├─ processManager.js      # Administra módulos activados y `opencode run`
 │  │  ├─ wsHub.js               # Servidor WebSocket y enrutamiento de mensajes
 │  │  └─ spawnCommand.js        # Lanza procesos hijos de forma segura (Windows/POSIX)
 │  └─ scripts/
@@ -42,13 +44,15 @@ vega-dashboard/
 │     ├─ composables/
 │     │  └─ useBridge.js        # Conexión WebSocket + estado del dashboard
 │     └─ components/            # Piezas visuales reutilizables
-│        ├─ ControlBar.vue      # Header: marca, conexión, ruta base, concurrencia y filtro
-│        ├─ MainConsole.vue     # Consola principal plegable, anclada al pie + objetivo
-│        ├─ ProjectGrid.vue     # Grilla de tarjetas + filtro
-│        ├─ CameraCard.vue      # Una tarjeta de proyecto (vista previa + consola)
+│        ├─ ControlBar.vue      # Header: marca, conexión y ruta base (escanear)
+│        ├─ ModuleSidebar.vue   # Barra lateral: lista de módulos cargados + selección
+│        ├─ ModulePicker.vue    # Modal para elegir qué proyectos cargar como módulos
+│        ├─ CameraGrid.vue      # Grilla central: todos los módulos cargados a la vez
+│        ├─ CameraCard.vue      # Una cámara: módulo + estado + consola + comando
+│        ├─ MainConsole.vue     # Consola principal plegable al pie + objetivo
 │        ├─ ConsoleDrawer.vue   # Panel de logs plegable
 │        ├─ CommandInput.vue    # Campo para escribir una instrucción
-│        └─ StatusBadge.vue     # Etiqueta de estado del proyecto
+│        └─ StatusBadge.vue     # Etiqueta de estado del módulo
 ├─ package.json                 # Scripts raíz (install, dev, build, check)
 ├─ README.md                    # Guía rápida de instalación y uso
 └─ AGENTS.md                    # Este archivo
@@ -74,7 +78,7 @@ El frontend usa **Tailwind CSS v4** con una paleta propia definida como
 *tokens* dentro de `@theme` en `frontend/src/style.css`. Cada token genera
 utilidades de Tailwind (por ejemplo `bg-ice`, `text-night`, `border-sky`).
 
-El tema es **CLARO**: el fondo de la app es `ice`, las superficies (tarjetas,
+El tema es **CLARO**: el fondo de la app es `ice`, las superficies (módulos,
 paneles, header) son **blancas**, y el texto principal es `night` (oscuro).
 
 | Token   | Valor     | Uso principal                                        |
@@ -88,7 +92,7 @@ paneles, header) son **blancas**, y el texto principal es `night` (oscuro).
 | `mist`  | `#EAF6FF` | Tinte casi blanco de `ice` para superficies suaves   |
 
 - **Fondo vs superficie**: el fondo general es `ice` (con un degradado suave
-  hacia blanco y `mist`); las superficies como tarjetas, paneles y el header
+  hacia blanco y `mist`); las superficies como módulos, paneles y el header
   son **blancas**. Los inset (barras, chips, filas hover, toolbars) usan
   `ice/60` o `mist`.
 - **Excepción de consola (única zona oscura)**: los paneles de terminal
@@ -136,7 +140,7 @@ IP de la red local sin configuración extra.
 
 ## 5. Arquitectura y flujo de datos
 
-Recorrido completo de un clic en una tarjeta hasta ver la respuesta:
+Recorrido completo de una instrucción hasta ver la respuesta:
 
 ```
 MainConsole.vue / CameraCard.vue
@@ -152,7 +156,7 @@ spawnCommand.js  ──lanza──►  proceso hijo:
    opencode run --agent <agente> --thinking --print-logs [--continue] [--file <tmp> ...] "<mensaje>"
    │
    ▼  stdout / stderr (línea por línea)
-processManager  ──emite 'log'──►  wsHub  ──broadcast──►  useBridge  ──►  tarjeta o consola principal
+processManager  ──emite 'log'──►  wsHub  ──broadcast──►  useBridge  ──►  módulo o consola principal
 ```
 
 Puntos clave:
@@ -164,6 +168,53 @@ Puntos clave:
 - Las líneas que mencionan `gentle-ai` se marcan con `stream: "gentle"` y
   ponen el estado del proyecto en `gentle-running`.
 
+### Shell de módulos (layout)
+
+La interfaz es un shell de altura completa (`App.vue`) organizado en cuatro
+zonas:
+
+1. **Barra de control** (`ControlBar.vue`, arriba): marca, indicador de conexión
+   y campo de **ruta base** con el botón *Escanear / Cargar*.
+2. **Barra lateral de módulos** (`ModuleSidebar.vue`, izquierda): lista de los
+   módulos cargados (tipo la lista de conversaciones), con un punto de estado,
+   la selección de cuál se resalta en la grilla y un botón para quitarlos. El
+   botón *Agregar* abre el selector. La barra se puede **colapsar** a un riel
+   angosto con el botón de chevron (*Ocultar módulos*) y **expandir** de nuevo
+   con el mismo botón (*Mostrar módulos*).
+3. **Grilla de cámaras** (`CameraGrid.vue`, centro): muestra **todos los
+   módulos cargados a la vez**, cada uno en una tarjeta (`CameraCard.vue`) con
+   su nombre, su `kind`, su estado, su **consola de salida en vivo**
+   (`ConsoleDrawer.vue`) y su barra de comando (`CommandInput.vue`). Al resaltar
+   un módulo en la barra lateral, la grilla lo trae a la vista con un scroll
+   suave.
+4. **Consola principal** (`MainConsole.vue`, al pie): consola plegable del
+   orquestador. Su lista de objetivos incluye el **orquestador** (`__main__`) y
+   los **módulos cargados**.
+
+**Grilla equilibrada y modo foco**: la cantidad de columnas se calcula según los
+módulos cargados (`ceil(sqrt(n))`), así 4 módulos forman una **cruz 2x2** que
+llena el espacio disponible, y la consola de cada tarjeta ocupa todo el alto de
+su tarjeta. Cada tarjeta tiene un botón *Trabajar solo este módulo*
+(`fa-expand`) que muestra esa cámara a pantalla completa mientras los demás
+módulos siguen corriendo en segundo plano; el botón *Volver a la grilla*
+(`fa-compress`) restaura la grilla. Si se selecciona otro módulo en la barra
+lateral mientras hay uno en foco, el foco pasa a ese módulo.
+
+**Carga selectiva**: escanear ya no renderiza todos los proyectos. Al terminar un
+escaneo se abre `ModulePicker.vue`, un modal con búsqueda y casillas para elegir
+qué proyectos detectados cargar como módulos (*"Cargar N módulos"*). Solo los
+elegidos pasan a la barra lateral y a la grilla de cámaras.
+
+**Sin vista previa ni activación manual**: las apps no se embeben nunca (no hay
+`<iframe>`), así se evita el problema de sesiones compartidas por `localStorage`
+entre apps servidas por nginx. Tampoco hay botón *Activar/Desactivar* ni selector
+de concurrencia: cargar un módulo alcanza, y el bridge lo activa automáticamente
+cuando recibe un prompt. La concurrencia es **ilimitada por defecto** (`0`).
+
+**Persistencia (localStorage propio de Vega)**: `vega:modules` (objetos de los
+módulos cargados) y `vega:selectedModule` (id resaltado) se guardan en
+`App.vue`. Así el dashboard restaura los módulos y el resaltado al recargar.
+
 ### Contrato de WebSocket
 
 Todos los frames son JSON con la forma `{ type, payload }`.
@@ -173,7 +224,7 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 | type               | payload                                   | Cuándo se emite                          |
 | ------------------ | ----------------------------------------- | ---------------------------------------- |
 | `scan:result`      | `{ basePath, projects: [...] }`           | Al terminar un escaneo                   |
-| `project:state`    | `{ projectId, status }`                   | Cada cambio de estado de una cámara      |
+| `project:state`    | `{ projectId, status }`                   | Cada cambio de estado de un módulo       |
 | `log`              | `{ projectId, stream, line, ts }`         | Cada línea de salida del proceso         |
 | `process:exit`     | `{ projectId, code, signal }`             | Al terminar una ejecución                |
 | `concurrency:state`| `{ max }`                                 | Al conectar y al cambiar la concurrencia |
@@ -186,7 +237,7 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 
 | type              | payload                                   | Qué hace                                   |
 | ----------------- | ----------------------------------------- | ------------------------------------------ |
-| `process:start`   | `{ projectId, cwd, previewUrl? }`         | Activa una cámara (reserva un lugar)       |
+| `process:start`   | `{ projectId, cwd }`                      | Activa un módulo (reserva un lugar)        |
 | `process:stop`    | `{ projectId }`                           | Desactiva y mata cualquier ejecución       |
 | `agent:prompt`    | `{ projectId, cwd, message, agent?, attachments? }` | Lanza `opencode run` (objetivo + adjuntos) |
 | `set:concurrency` | `{ max }`                                 | Cambia el límite de concurrencia (0 = ∞)   |
@@ -225,8 +276,8 @@ instrucción y se elige un **objetivo**:
   `opencode run` en el `cwd` del workspace con el agente `gentle-orchestrator`,
   NO ocupa un lugar de concurrencia y NO necesita `process:start`. Su salida
   llega con `projectId: '__main__'` y se muestra en el panel del orquestador.
-- **Un proyecto** — corre en la carpeta del proyecto con el agente
-  `gentle-ai-worker` y su salida se ve en la consola de esa tarjeta.
+- **Un módulo** — corre en la carpeta del módulo con el agente
+  `gentle-ai-worker` y su salida se ve en la consola de ese módulo.
 
 Cambios de objetivo: con el `<select>` o con **Tab** (mientras el textarea tiene
 el foco, se evita el cambio de foco del navegador). **Enter** envía;
@@ -251,6 +302,9 @@ ejecución.
 El `cwd` de la consola principal es la **raíz del workspace** (por defecto, la
 última ruta base escaneada); para un proyecto, es la ruta de ese proyecto.
 
+La **ruta base por defecto** a escanear es siempre `C:\projects`, porque ahí
+viven las apps servidas por nginx.
+
 ## 6. Tareas comunes
 
 - **Agregar un componente de UI**: crear `frontend/src/components/MiComponente.vue`,
@@ -261,9 +315,11 @@ El `cwd` de la consola principal es la **raíz del workspace** (por defecto, la
   (lado frontend).
 - **¿Dónde vive la detección de proyectos?** En `bridge/src/scanner.js`
   (lista `PROJECT_MARKERS`).
-- **¿Cómo funciona la concurrencia?** `processManager.maxConcurrency` limita
-  cuántas cámaras pueden estar activadas a la vez. `0` significa sin límite.
-  Activar una cámara reserva un lugar; desactivarla lo libera.
+- **¿Cómo funciona la concurrencia?** Ya no hay UI de concurrencia ni botón de
+  activación: al cargar un módulo queda disponible y el bridge lo activa
+  automáticamente cuando recibe un prompt. El límite por defecto es **sin
+  límite** (`0`); se puede fijar al arrancar el bridge con la variable de
+  entorno `MAX_CONCURRENCY`, que alimenta `processManager.maxConcurrency`.
 - **¿Dónde se lanza OpenCode?** En `processManager.runPrompt`, que usa
   `spawnCommand` para arrancar `opencode run`.
 
@@ -278,10 +334,7 @@ El `cwd` de la consola principal es la **raíz del workspace** (por defecto, la
   usar `shell: true`. La solución está en `bridge/src/spawnCommand.js`, que arma
   una única línea de comando bien entrecomillada y la ejecuta con
   `cmd.exe /d /s /c`. Verificalo con `npm run check:quoting`.
-- **URL de vista previa**: cada tarjeta tiene un iframe con su propia URL
-  (por defecto `http://localhost:5173`). Si el servidor de ese proyecto no está
-  levantado, el iframe se verá vacío.
-- **No se ve la respuesta de OpenCode**: revisá la consola de la tarjeta. Si
+- **No se ve la respuesta de OpenCode**: revisá la consola del módulo. Si
   aparece `[spawn error]`, probablemente `opencode` no está en el PATH.
 
 ## 8. Convenciones para contribuir
@@ -293,3 +346,13 @@ El `cwd` de la consola principal es la **raíz del workspace** (por defecto, la
 - **Nombres en inglés, textos en español** (ver sección 3).
 - **No rompas el contrato**: si cambiás un `type` de WebSocket, actualizá el
   bridge, `useBridge.js` y esta documentación.
+
+## 9. Reglas de Git (IMPORTANTE)
+
+- **Nunca ejecutes `git add` ni `git commit` sin que el usuario lo pida
+  explícitamente.** Podés inspeccionar el estado (`git status`, `git diff`,
+  `git log`) libremente, pero preparar el índice o crear un commit es una
+  decisión del usuario. Si creés que corresponde commitear, propónlo y esperá
+  su confirmación.
+- **Ruta base por defecto**: la carpeta a escanear por defecto es siempre
+  `C:\projects`, porque ahí viven las apps servidas por nginx.

@@ -6,11 +6,11 @@
  * la ventana y plegable. Permite escribir o pegar una instrucción (con imágenes
  * adjuntas) y enviarla al objetivo elegido:
  *  - "Orquestador (gentle-ai)" (valor `__main__`): chatea en este panel.
- *  - Un proyecto: envía la instrucción a la consola de esa tarjeta.
+ *  - Un módulo: envía la instrucción a la consola de ese módulo.
  *
  * Plegada muestra solo una barra de composición compacta; desplegada revela el
  * panel de conversación/terminal del orquestador por encima de la barra. Esto
- * libera alto para la grilla de proyectos.
+ * libera alto para la vista del módulo.
  *
  * Atajos de teclado:
  *  - Enter: envía.

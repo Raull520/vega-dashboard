@@ -3,8 +3,7 @@
  * ControlBar.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: barra superior (header compacto y pegajoso) con la marca,
- * el indicador de conexión, la ruta base a escanear, el selector de
- * concurrencia y el filtro rápido de proyectos.
+ * el indicador de conexión y la ruta base a escanear.
  *
  * En pantallas grandes se acomoda en una sola fila; en pantallas chicas baja
  * de línea de forma ordenada.
@@ -14,41 +13,17 @@ const props = defineProps({
     type: String,
     default: ''
   },
-  filter: {
-    type: String,
-    default: ''
-  },
-  maxConcurrency: {
-    type: Number,
-    default: 2
-  },
   connected: {
     type: Boolean,
     default: false
   }
 });
 
-const emit = defineEmits(['update:basePath', 'update:filter', 'update:maxConcurrency', 'scan']);
+const emit = defineEmits(['update:basePath', 'scan']);
 
-// Opciones de concurrencia. `value: 0` significa "sin límite".
-const CONCURRENCY_OPTIONS = [
-  { label: '1 activo', value: 1 },
-  { label: '2 activos', value: 2 },
-  { label: '4 activos', value: 4 },
-  { label: 'Sin límite', value: 0 }
-];
-
-// Cada handler avisa al componente padre del nuevo valor (v-model).
+// Avisa al componente padre del nuevo valor de la ruta base (v-model).
 function onBasePathInput(event) {
   emit('update:basePath', event.target.value);
-}
-
-function onFilterInput(event) {
-  emit('update:filter', event.target.value);
-}
-
-function onConcurrencyChange(event) {
-  emit('update:maxConcurrency', Number(event.target.value));
 }
 </script>
 
@@ -107,35 +82,6 @@ function onConcurrencyChange(event) {
         <i class="fa-solid fa-radar" aria-hidden="true"></i>
         <span class="hidden sm:inline">Escanear / Cargar</span>
       </button>
-    </div>
-
-    <!-- Concurrencia. -->
-    <div class="flex items-center gap-2 rounded-lg border border-sky/70 bg-ice/50 px-2.5 py-1.5">
-      <i class="fa-solid fa-layer-group text-xs text-steel" aria-hidden="true"></i>
-      <select
-        :value="maxConcurrency"
-        aria-label="Límite de concurrencia"
-        title="Límite de cámaras activas al mismo tiempo"
-        class="bg-transparent text-xs text-night focus:outline-none"
-        @change="onConcurrencyChange"
-      >
-        <option class="bg-white" v-for="option in CONCURRENCY_OPTIONS" :key="option.value" :value="option.value">
-          {{ option.label }}
-        </option>
-      </select>
-    </div>
-
-    <!-- Filtro rápido. -->
-    <div class="flex items-center gap-2 rounded-lg border border-sky/70 bg-ice/50 px-2.5 py-1.5">
-      <i class="fa-solid fa-magnifying-glass text-xs text-steel" aria-hidden="true"></i>
-      <input
-        :value="filter"
-        type="text"
-        placeholder="Filtrar proyectos..."
-        aria-label="Filtrar proyectos por nombre"
-        class="w-32 bg-transparent text-xs text-night placeholder:text-sky focus:outline-none sm:w-40"
-        @input="onFilterInput"
-      />
     </div>
   </header>
 </template>

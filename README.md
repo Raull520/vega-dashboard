@@ -1,9 +1,10 @@
 # Vega Dashboard
 
-Centro de operaciones local para **escanear carpetas de proyectos**, previsualizar
-sus servidores de desarrollo y enviar instrucciones a **OpenCode** desde una
-interfaz clara con consolas estilo terminal. Las respuestas de OpenCode aparecen
-en vivo en la consola de cada tarjeta.
+Centro de operaciones local para **escanear carpetas de proyectos**, cargar los
+que elijas como módulos y **ver la consola en vivo** de cada uno mientras les
+enviás instrucciones a **OpenCode** desde una interfaz clara con consolas estilo
+terminal. Las respuestas de OpenCode aparecen en vivo en la consola de cada
+módulo.
 
 El proyecto tiene dos aplicaciones hermanas:
 
@@ -65,24 +66,28 @@ La salida queda en `frontend/dist/`.
 
 ## Uso
 
-1. Escribí una ruta base absoluta (por ejemplo `C:\Proyectos`) en el campo
-   **Ruta base**.
-2. Hacé clic en **Escanear / Cargar**. Cada subcarpeta que contenga un marcador
-   de proyecto aparece como una tarjeta.
-3. Hacé clic en **Activar** en una tarjeta. Esto reserva un lugar de
-   concurrencia (no lanza ningún proceso todavía).
-4. Escribí una instrucción en el campo inferior de la tarjeta y presioná
-   **Enviar**. El bridge ejecuta `opencode run` y la salida se muestra en la
-   consola de la tarjeta.
+1. Escribí una ruta base absoluta (por defecto `C:\projects`) en el campo
+   **Ruta base** y hacé clic en **Escanear / Cargar**.
+2. Se abre el **selector de módulos** con los proyectos detectados. Buscá por
+   nombre, marcá los que quieras cargar y hacé clic en **Cargar N módulos**.
+3. Cada módulo cargado aparece como una **cámara** en la **grilla central**, con
+   su nombre, su `kind`, su estado y su **consola de salida en vivo**. La
+   **barra lateral izquierda** lista todos los módulos: al hacer clic en uno, la
+   grilla lo trae a la vista. La barra se puede **colapsar** a un riel angosto
+   con su botón de chevron y **expandir** otra vez. Cada tarjeta tiene un botón
+   **Trabajar solo este módulo** que la muestra a pantalla completa mientras el
+   resto sigue corriendo en segundo plano (y **Volver a la grilla** para
+   restaurar).
+4. Para enviar una instrucción a un módulo, escribila en la **barra de comando**
+   de su tarjeta y presioná **Enviar**. El bridge ejecuta `opencode run` y la
+   salida aparece en la consola de esa cámara. No hace falta activar nada: la
+   activación es automática.
 5. Usá la **Consola principal** (anclada al pie de la ventana, plegable) para
    chatear con el **Orquestador (gentle-ai)** o para enviar una instrucción a un
-   proyecto. Escribí o pegá el texto, adjuntá imágenes si querés (botón
-   **Adjuntar** o pegado desde el portapapeles) y elegí el objetivo con el
-   selector o con **Tab**. **Enter** envía; **Shift+Enter** agrega un salto de
-   línea.
-6. Ajustá **Concurrencia** para limitar cuántas cámaras pueden estar activas a
-   la vez (`Sin límite` = sin tope). Las activaciones por encima del tope se
-   rechazan con un error.
+   **módulo cargado**. Escribí o pegá el texto, adjuntá imágenes si querés
+   (botón **Adjuntar** o pegado desde el portapapeles) y elegí el objetivo con
+   el selector o con **Tab**. **Enter** envía; **Shift+Enter** agrega un salto
+   de línea.
 
 ### Detección de proyectos
 
@@ -100,12 +105,19 @@ La interfaz usa un **tema claro** con una paleta propia definida como tokens de
 Tailwind v4 en `frontend/src/style.css`: `night` (`#021024`), `navy` (`#052659`),
 `mid` (`#2B4B85`), `steel` (`#5483B3`), `sky` (`#7DA0CA`), `ice` (`#C1E8FF`) y
 `mist` (`#EAF6FF`). El fondo de la app es `ice` con un degradado suave hacia
-blanco; las tarjetas, paneles y el header son **blancos** con texto `night`.
+blanco; los módulos, paneles y el header son **blancos** con texto `night`.
 Los iconos son de **Font Awesome Free** (`fa-solid`). El rojo se reserva como
 excepción semántica para el estado **Error**. La única zona que permanece oscura
 son las **consolas** (`night` con texto `ice`), para leer mejor los logs
-monoespaciados. El layout es de altura completa: header compacto arriba, grilla
-con scroll interno y consola principal plegable anclada al pie.
+monoespaciados. El layout es de altura completa: header compacto arriba, barra
+lateral de módulos a la izquierda (colapsable a un riel angosto), la **grilla de
+cámaras** al centro (una tarjeta por módulo cargado, cada una con su consola
+oscura y su barra de comando) y la consola principal plegable anclada al pie. La
+grilla se ordena de forma **balanceada según la cantidad** de módulos: con 4
+módulos forma una **cruz 2x2** que ocupa el espacio disponible, y la consola de
+cada tarjeta llena su alto. Cada tarjeta se puede poner en **modo foco** para
+trabajar solo en ese módulo a pantalla completa, mientras los demás siguen en
+segundo plano.
 
 ## Arquitectura
 
@@ -114,7 +126,7 @@ con scroll interno y consola principal plegable anclada al pie.
 │  Frontend (Vue 3 + Vite)   │
 │  http://localhost:5173     │
 │                            │
-│  CameraCard.vue            │
+│  CameraCard.vue           │
 │        │ send('agent:prompt', { projectId, cwd, message })
 │        ▼                   │
 │  useBridge.js ── WebSocket ─┼─────────────┐
@@ -131,13 +143,13 @@ con scroll interno y consola principal plegable anclada al pie.
                               └────────────────────────────┘
                                            │  stdout / stderr
                                            ▼
-                              logs → 'log' events → tarjeta
+                                              logs → 'log' events → módulo
 ```
 
 En resumen: el navegador envía un prompt por WebSocket; el bridge lo enruta al
 `processManager`, que lanza `opencode run` (modo **no interactivo**, nunca la
 TUI) en la carpeta del proyecto; la salida vuelve línea por línea y se muestra
-en la consola de la tarjeta.
+en la **consola de la cámara** de ese módulo.
 
 ## Contrato
 
@@ -159,7 +171,7 @@ Todos los frames son JSON `{ type, payload }`.
 | type                | payload                              | Cuándo                                        |
 | ------------------- | ------------------------------------ | --------------------------------------------- |
 | `scan:result`       | `{ basePath, projects: [...] }`      | Al terminar un escaneo                        |
-| `project:state`     | `{ projectId, status }`              | Al cambiar el estado de una cámara            |
+| `project:state`     | `{ projectId, status }`              | Al cambiar el estado de un módulo             |
 | `log`               | `{ projectId, stream, line, ts }`    | Por cada línea de salida del proceso          |
 | `process:exit`      | `{ projectId, code, signal }`        | Al terminar una ejecución                     |
 | `concurrency:state` | `{ max }`                            | Al conectar y al cambiar la concurrencia      |
@@ -172,7 +184,7 @@ Streams posibles: `stdout`, `stderr`, `gentle`.
 
 | type              | payload                            | Qué hace                                  |
 | ----------------- | ---------------------------------- | ----------------------------------------- |
-| `process:start`   | `{ projectId, cwd, previewUrl? }`  | Activa una cámara (reserva un lugar)      |
+| `process:start`   | `{ projectId, cwd }`               | Activa un módulo (reserva un lugar)       |
 | `process:stop`    | `{ projectId }`                    | Desactiva y mata cualquier ejecución      |
 | `agent:prompt`    | `{ projectId, cwd, message, agent?, attachments? }` | Lanza `opencode run` (objetivo + adjuntos) |
 | `set:concurrency` | `{ max }`                          | Cambia el límite de concurrencia (0 = ∞)  |
@@ -192,7 +204,8 @@ cada uno). `projectId` puede ser un proyecto real o el objetivo virtual
   sobreescribir con `VEGA_MAIN_AGENT` y `VEGA_PROJECT_AGENT`.
 - La salida se emite línea por línea. Toda línea que mencione `gentle-ai` se
   emite con `stream: "gentle"` y pone el proyecto en `gentle-running`.
-- El límite de concurrencia por defecto es `2` (`0` = sin límite).
+- El límite de concurrencia por defecto es **sin límite** (`0`); se puede fijar
+  al arrancar el bridge con la variable de entorno `MAX_CONCURRENCY`.
 - CORS está habilitado en el bridge; el frontend deduce el host del bridge a
   partir de `window.location.hostname`.
 
@@ -217,7 +230,7 @@ vega-dashboard/
 │     ├─ main.js
 │     ├─ style.css
 │     ├─ composables/useBridge.js
-│     └─ components/         # ControlBar, MainConsole, ProjectGrid, CameraCard, ConsoleDrawer, CommandInput, StatusBadge
+│     └─ components/         # ControlBar, ModuleSidebar, ModulePicker, CameraGrid, CameraCard, MainConsole, ConsoleDrawer, CommandInput, StatusBadge
 ├─ package.json
 ├─ AGENTS.md
 └─ README.md

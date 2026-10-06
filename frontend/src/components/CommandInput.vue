@@ -4,7 +4,7 @@
  * ---------------------------------------------------------------------------
  * Responsabilidad: campo de texto para escribir una instrucción y enviarla a
  * OpenCode. Al enviar, limpia el campo y avisa al componente padre.
- * Se ubica al pie de la tarjeta (barra de comando compacta).
+ * Se ubica al pie de la vista del módulo (barra de comando compacta).
  */
 import { ref } from 'vue';
 

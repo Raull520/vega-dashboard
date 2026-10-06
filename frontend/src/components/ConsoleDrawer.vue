@@ -18,6 +18,12 @@ const props = defineProps({
   logs: {
     type: Array,
     default: () => []
+  },
+  // Cuando `fill` es true, la consola crece hasta llenar a su padre (en vez de
+  // usar una altura fija) y el panel de logs scrollea internamente.
+  fill: {
+    type: Boolean,
+    default: false
   }
 });
 
@@ -63,7 +69,10 @@ watch(
 </script>
 
 <template>
-  <div class="flex flex-col overflow-hidden rounded-lg border border-steel/50 bg-night">
+  <div
+    class="flex flex-col overflow-hidden rounded-lg border border-steel/50 bg-night"
+    :class="fill && open ? 'h-full' : ''"
+  >
     <div class="flex items-center justify-between border-b border-steel/40 bg-navy/70 px-3 py-1.5">
       <!-- Botón para plegar/desplegar la consola. -->
       <button
@@ -90,7 +99,12 @@ watch(
       </button>
     </div>
 
-    <div v-show="open" ref="scroller" class="console-font max-h-56 overflow-y-auto px-3 py-2 text-xs leading-relaxed">
+    <div
+      v-show="open"
+      ref="scroller"
+      class="console-font overflow-y-auto px-3 py-2 text-xs leading-relaxed"
+      :class="fill ? 'min-h-0 flex-1' : 'max-h-56'"
+    >
       <p v-if="!hasLogs" class="text-sky/40">Aún no hay salida.</p>
       <p v-for="(entry, index) in logs" :key="index" class="whitespace-pre-wrap break-words" :class="lineClass(entry.stream)">
         <span class="mr-2 text-sky/40">{{ formatTime(entry.ts) }}</span>{{ entry.line }}

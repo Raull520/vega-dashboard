@@ -22,7 +22,8 @@ import { createWsHub } from './src/wsHub.js';
 // Puerto del bridge (se puede cambiar con la variable PORT).
 const PORT = Number(process.env.PORT) || 8787;
 // Límite de concurrencia inicial (se puede cambiar con MAX_CONCURRENCY).
-const DEFAULT_MAX_CONCURRENCY = Number(process.env.MAX_CONCURRENCY) || 2;
+// Por defecto 0 = sin límite: todas las cámaras pueden estar activas a la vez.
+const DEFAULT_MAX_CONCURRENCY = Number(process.env.MAX_CONCURRENCY) || 0;
 
 const app = express();
 // Habilitamos CORS para que el frontend (otro puerto) pueda llamar al bridge.
