@@ -32,8 +32,15 @@ const {
   promptAgent,
   sendPrompt,
   setConcurrency,
-  clearLogs
+  clearLogs,
+  getPreviewUrl,
+  setPreviewUrl
 } = useBridge();
+
+// Bloqueo de vista previa única: a lo sumo UNA cámara monta su iframe a la
+// vez. Todas las apps de nginx comparten origen y localStorage, así que montar
+// dos iframes a la vez haría que sus tokens se pisen y ambas caigan al login.
+const livePreviewId = ref(null);
 
 // Ruta base que se va a escanear (valor inicial de ejemplo).
 const basePath = ref('C:\\Proyectos');
@@ -67,12 +74,31 @@ async function handleScan() {
 }
 
 // Activa o desactiva una cámara según su estado actual.
-function handleToggle({ project, previewUrl }) {
+function handleToggle({ project }) {
   if (activeIds.value.has(project.id)) {
     stop(project);
+    // Si la cámara que se apaga era la que se veía, liberamos la vista previa.
+    if (livePreviewId.value === project.id) {
+      livePreviewId.value = null;
+    }
   } else if (maxConcurrency.value === 0 || activeIds.value.size < maxConcurrency.value) {
-    start(project, previewUrl);
+    start(project, getPreviewUrl(project));
+    // Al activar una cámara, pasa a ser la única vista previa en vivo.
+    livePreviewId.value = project.id;
   }
+}
+
+// Hace que una tarjeta pase a ser la única vista previa en vivo, sin tocar su
+// lugar de concurrencia.
+function handlePreview(project) {
+  if (project?.id) {
+    livePreviewId.value = project.id;
+  }
+}
+
+// Persiste la URL de vista previa editada para un proyecto.
+function handleUpdatePreviewUrl({ projectId, url }) {
+  setPreviewUrl(projectId, url);
 }
 
 // Envía un prompt escrito en una tarjeta al bridge (lanza `opencode run`).
@@ -132,9 +158,13 @@ function handleClearLogs(projectId) {
         :logs="logs"
         :active-ids="activeIds"
         :max-concurrency="maxConcurrency"
+        :live-preview-id="livePreviewId"
+        :get-preview-url="getPreviewUrl"
         @toggle="handleToggle"
         @agent-prompt="handleAgentPrompt"
         @clear-logs="handleClearLogs"
+        @preview="handlePreview"
+        @update:preview-url="handleUpdatePreviewUrl"
       />
     </main>
 

@@ -34,14 +34,24 @@ const props = defineProps({
   canActivate: {
     type: Boolean,
     default: true
+  },
+  // URL de vista previa efectiva, resuelta por el padre (App).
+  previewUrl: {
+    type: String,
+    default: ''
+  },
+  // ¿Es esta la única cámara que monta su iframe en vivo?
+  isLivePreview: {
+    type: Boolean,
+    default: false
   }
 });
 
-// Eventos hacia el padre: activar/desactivar, enviar prompt y limpiar consola.
-const emit = defineEmits(['toggle', 'agent-prompt', 'clear-logs']);
+// Eventos hacia el padre: activar/desactivar, enviar prompt, limpiar consola,
+// pedir ser la vista previa en vivo y actualizar la URL de vista previa.
+const emit = defineEmits(['toggle', 'agent-prompt', 'clear-logs', 'preview', 'update:preview-url']);
 
-// URL de la vista previa y contador para forzar la recarga del iframe.
-const previewUrl = ref('http://localhost:5173');
+// Contador para forzar la recarga del iframe.
 const reloadKey = ref(0);
 
 // ¿La cámara está activada? (habilita el envío de instrucciones).
@@ -49,7 +59,7 @@ const isRunning = computed(() => props.status === 'active' || props.status === '
 
 // Construye la URL del iframe agregando un parámetro para romper la caché.
 const iframeSrc = computed(() => {
-  const base = previewUrl.value.trim();
+  const base = props.previewUrl.trim();
   if (!base) {
     return 'about:blank';
   }
@@ -71,7 +81,13 @@ function forceReload() {
 
 // Pide activar o desactivar la cámara.
 function toggle() {
-  emit('toggle', { project: props.project, previewUrl: previewUrl.value });
+  emit('toggle', { project: props.project, previewUrl: props.previewUrl });
+}
+
+// Propaga la edición de la URL de vista previa hacia el padre (App), que la
+// persiste en localStorage.
+function onPreviewUrlInput(event) {
+  emit('update:preview-url', { projectId: props.project.id, url: event.target.value });
 }
 
 // Envía la instrucción escrita: sube al padre para que use `agent:prompt`.
@@ -96,6 +112,15 @@ function handleClear() {
           <div class="flex items-center gap-2">
             <h2 class="truncate text-sm font-semibold text-night" :title="project.path">{{ project.name }}</h2>
             <StatusBadge :status="status" />
+            <!-- Indicador de que esta es la única vista previa en vivo. -->
+            <span
+              v-if="isLivePreview"
+              class="flex shrink-0 items-center gap-1 rounded-full border border-steel/60 bg-ice px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-navy"
+              title="Esta cámara es la vista previa en vivo"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-steel vega-pulse" aria-hidden="true"></span>
+              En vivo
+            </span>
           </div>
           <p class="console-font truncate text-[10px] text-steel" :title="project.path">
             <i class="fa-solid fa-tag mr-1 text-[9px]" aria-hidden="true"></i>{{ project.kind }} — {{ project.path }}
@@ -131,10 +156,11 @@ function handleClear() {
         <div class="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-sky/70 bg-ice/50 px-2 py-1 focus-within:border-steel">
           <i class="fa-solid fa-globe text-[10px] text-steel" aria-hidden="true"></i>
           <input
-            v-model="previewUrl"
+            :value="previewUrl"
             type="text"
             aria-label="URL de vista previa"
             class="console-font min-w-0 flex-1 bg-transparent text-[11px] text-night focus:outline-none"
+            @input="onPreviewUrlInput"
           />
         </div>
         <button
@@ -149,14 +175,36 @@ function handleClear() {
       </div>
     </header>
 
-    <!-- Vista previa: el iframe se estira para llenar la tarjeta. -->
+    <!-- Vista previa: solo la cámara en vivo monta el iframe; el resto muestra
+         un placeholder para no colisionar sesiones entre apps del mismo origen. -->
     <div class="relative min-h-[200px] flex-1 bg-ice/40">
       <iframe
+        v-if="isLivePreview"
         :src="iframeSrc"
         class="h-full w-full bg-white"
         title="Vista previa del proyecto"
         loading="lazy"
       ></iframe>
+      <div
+        v-else
+        class="flex h-full w-full flex-col items-center justify-center gap-3 bg-ice/30 p-6 text-center"
+      >
+        <i class="fa-solid fa-eye-slash text-2xl text-sky" aria-hidden="true"></i>
+        <p class="max-w-xs text-xs text-mid">
+          Vista previa en pausa. Solo una cámara puede verse a la vez para no
+          colisionar las sesiones.
+        </p>
+        <button
+          type="button"
+          class="flex items-center gap-1.5 rounded-md border border-navy bg-navy px-3 py-1.5 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid"
+          title="Ver esta cámara en vivo"
+          aria-label="Ver esta cámara en vivo"
+          @click="emit('preview', props.project)"
+        >
+          <i class="fa-solid fa-eye text-[11px]" aria-hidden="true"></i>
+          Ver en vivo
+        </button>
+      </div>
     </div>
 
     <!-- Consola plegable + barra de comando compacta al pie. -->

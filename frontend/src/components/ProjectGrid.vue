@@ -35,10 +35,18 @@ const props = defineProps({
   maxConcurrency: {
     type: Number,
     default: 2
+  },
+  livePreviewId: {
+    type: String,
+    default: null
+  },
+  getPreviewUrl: {
+    type: Function,
+    default: () => ''
   }
 });
 
-const emit = defineEmits(['toggle', 'agent-prompt', 'clear-logs']);
+const emit = defineEmits(['toggle', 'agent-prompt', 'clear-logs', 'preview', 'update:preview-url']);
 
 // Lista de proyectos filtrada por nombre (sin distinguir mayúsculas).
 const filtered = computed(() => {
@@ -122,9 +130,13 @@ function canActivate(projectId) {
           :logs="logs[project.id] || []"
           :active="isActive(project.id)"
           :can-activate="canActivate(project.id)"
+          :preview-url="getPreviewUrl(project)"
+          :is-live-preview="livePreviewId === project.id"
           @toggle="emit('toggle', $event)"
           @agent-prompt="emit('agent-prompt', $event)"
           @clear-logs="emit('clear-logs', $event)"
+          @preview="emit('preview', $event)"
+          @update:preview-url="emit('update:preview-url', $event)"
         />
       </div>
     </div>

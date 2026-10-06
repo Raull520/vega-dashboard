@@ -19,6 +19,23 @@ const MAX_LOG_LINES = 500;
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 10000;
 
+// Clave de localStorage PROPIA de Vega (no de las apps de nginx) donde se
+// guarda la URL de vista previa elegida para cada proyecto.
+const PREVIEW_URLS_KEY = 'vega:previewUrls';
+// Host por defecto de las apps servidas por nginx.
+const DEFAULT_PREVIEW_HOST = 'http://localhost';
+
+/** Lee del localStorage de Vega el mapa projectId -> preview URL (best-effort). */
+function loadPreviewUrls() {
+  try {
+    const raw = localStorage.getItem(PREVIEW_URLS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Deduce el host del bridge a partir de la URL de la página, para que el
  * dashboard funcione igual desde localhost, 127.0.0.1 o una IP de la red local.
@@ -46,6 +63,8 @@ export function useBridge() {
   const connected = ref(false);
   const maxConcurrency = ref(2);
   const lastError = ref(null);
+  // Mapa reactivo projectId -> URL de vista previa, persistido en localStorage.
+  const previewUrls = reactive(loadPreviewUrls());
 
   // Logs y estado del objetivo virtual de la consola principal (`__main__`).
   // Son atajos de conveniencia sobre los mapas ya existentes.
@@ -259,6 +278,36 @@ export function useBridge() {
     logs[projectId] = [];
   }
 
+  /** URL por defecto de un proyecto: http://localhost/<nombre>/ */
+  function defaultPreviewUrl(project) {
+    const name = project?.name ? String(project.name) : '';
+    return name ? `${DEFAULT_PREVIEW_HOST}/${name}/` : '';
+  }
+
+  /** URL efectiva: la guardada si existe (aunque sea vacía), si no la por defecto. */
+  function getPreviewUrl(project) {
+    if (!project?.id) {
+      return '';
+    }
+    if (Object.prototype.hasOwnProperty.call(previewUrls, project.id)) {
+      return previewUrls[project.id];
+    }
+    return defaultPreviewUrl(project);
+  }
+
+  /** Guarda (y persiste) la URL de vista previa de un proyecto. */
+  function setPreviewUrl(projectId, url) {
+    if (!projectId) {
+      return;
+    }
+    previewUrls[projectId] = String(url ?? '');
+    try {
+      localStorage.setItem(PREVIEW_URLS_KEY, JSON.stringify({ ...previewUrls }));
+    } catch {
+      // Persistencia best-effort: la sesión sigue funcionando aunque falle.
+    }
+  }
+
   /** Cierra la conexión y cancela reconexiones (al desmontar la app). */
   function disconnect() {
     disposed = true;
@@ -295,6 +344,9 @@ export function useBridge() {
     sendPrompt,
     setConcurrency,
     clearLogs,
+    previewUrls,
+    getPreviewUrl,
+    setPreviewUrl,
     disconnect
   };
 }
