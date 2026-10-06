@@ -2,12 +2,13 @@
  * wsHub.js
  * ---------------------------------------------------------------------------
  * Responsabilidad: concentrar el servidor WebSocket y enrutar los mensajes
- * entre el frontend y el ProcessManager.
+ * entre el frontend y el ProcessManager (y el GizmoManager).
  *
  * Contrato de todos los frames: `{ type, payload }` en JSON.
  *
  * Flujo típico:
  *   navegador → wsHub → processManager → proceso hijo → eventos → broadcast
+ *   navegador → wsHub → gizmoManager   → proceso hijo → eventos → broadcast
  */
 import { WebSocketServer } from 'ws';
 
@@ -18,8 +19,9 @@ import { WebSocketServer } from 'ws';
  * @param {import('node:http').Server} options.server
  * @param {import('./processManager.js').ProcessManager} options.processManager
  * @param {(basePath: string) => Promise<{ basePath: string, projects: object[] }>} [options.scan]
+ * @param {import('./gizmoManager.js').GizmoManager} [options.gizmoManager]
  */
-export function createWsHub({ server, processManager, scan }) {
+export function createWsHub({ server, processManager, scan, gizmoManager }) {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   /** Envía un mensaje a TODOS los clientes conectados. */
@@ -44,6 +46,13 @@ export function createWsHub({ server, processManager, scan }) {
   processManager.on('log', (payload) => broadcast('log', payload));
   processManager.on('exit', (payload) => broadcast('process:exit', payload));
   processManager.on('concurrency', (payload) => broadcast('concurrency:state', payload));
+
+  // Reenvía los eventos del GizmoManager (si está presente) a los clientes.
+  // Los turnos de Gizmo emiten `gizmo:module` (estado) y `log` (líneas).
+  if (gizmoManager) {
+    gizmoManager.on('module', (payload) => broadcast('gizmo:module', payload));
+    gizmoManager.on('log', (payload) => broadcast('log', payload));
+  }
 
   /** Procesa un mensaje entrante del frontend. */
   async function handleMessage(socket, raw) {
@@ -82,6 +91,50 @@ export function createWsHub({ server, processManager, scan }) {
         if (!result.ok) {
           safeSend(socket, 'error', { message: result.error });
         }
+        break;
+      }
+      // Arranca el trabajo de Gizmo sobre uno o más módulos. Cada turno es un
+      // proceso `opencode run` independiente que continúa su propia sesión.
+      case 'gizmo:work': {
+        if (!gizmoManager) {
+          safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
+          break;
+        }
+        gizmoManager.start(payload.targets || []);
+        break;
+      }
+      // Envía un mensaje de chat a Gizmo (asistente interactivo). Reusa la
+      // máquina de sesiones: cada mensaje continúa la sesión de ese objetivo.
+      case 'gizmo:chat': {
+        if (!gizmoManager) {
+          safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
+          break;
+        }
+        const result = gizmoManager.chat(payload.targetId, payload);
+        if (!result.ok) {
+          safeSend(socket, 'error', { message: result.error });
+        }
+        break;
+      }
+      // Responde una pregunta de Gizmo y continúa la misma sesión.
+      case 'gizmo:answer': {
+        if (!gizmoManager) {
+          safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
+          break;
+        }
+        const result = gizmoManager.answer(payload.projectId, payload.answer);
+        if (!result.ok) {
+          safeSend(socket, 'error', { message: result.error });
+        }
+        break;
+      }
+      // Detiene el worker de Gizmo de un módulo.
+      case 'gizmo:stop': {
+        if (!gizmoManager) {
+          safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
+          break;
+        }
+        gizmoManager.stop(payload.projectId);
         break;
       }
       // Cambia el límite de concurrencia (0 = sin límite).

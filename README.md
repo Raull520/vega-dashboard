@@ -83,11 +83,23 @@ La salida queda en `frontend/dist/`.
    salida aparece en la consola de esa cámara. No hace falta activar nada: la
    activación es automática.
 5. Usá la **Consola principal** (anclada al pie de la ventana, plegable) para
-   chatear con el **Orquestador (gentle-ai)** o para enviar una instrucción a un
-   **módulo cargado**. Escribí o pegá el texto, adjuntá imágenes si querés
-   (botón **Adjuntar** o pegado desde el portapapeles) y elegí el objetivo con
-   el selector o con **Tab**. **Enter** envía; **Shift+Enter** agrega un salto
-   de línea.
+   chatear con el **Orquestador (gentle-ai)**, chatear con **Gizmo (asistente)**
+   o enviar una instrucción a un **módulo cargado**. El panel muestra la
+   **conversación/estado del objetivo seleccionado**. **Gizmo (asistente)** es un
+   chat con el agente `gizmo` (consultar tareas pendientes, listar módulos,
+   preguntar sobre cuál trabajar, etc.): cada mensaje continúa la misma
+   conversación. Escribí o pegá el texto, adjuntá imágenes si querés (botón
+   **Adjuntar** o pegado desde el portapapeles; **Gizmo todavía no soporta
+   adjuntos**) y elegí el objetivo con el selector o con **Tab**. **Enter**
+   envía; **Shift+Enter** agrega un salto de línea.
+6. Usá el **botón flotante de Gizmo** para ver sus tareas pendientes. Se puede
+   **arrastrar** con el mouse o con el dedo y recuerda su posición. Al hacerle
+   **click** (sin arrastrar) se abre un panel con el total, el **desglose por
+   entorno** (DEMO / APP) y por módulo, la hora de actualización y un **botón de
+   refresco**. Desde ese panel, el botón **Trabajar tareas** permite elegir los
+   módulos con tareas pendientes y poner a Gizmo a trabajar sobre todos ellos
+   **en paralelo y en segundo plano**; cuando Gizmo necesita una decisión, la
+   pregunta aparece en la fila del módulo y se responde ahí mismo.
 
 ### Detección de proyectos
 
@@ -159,8 +171,17 @@ en la **consola de la cámara** de ese módulo.
 | ------ | ------------- | -------------------------- | ------------------------------------------------------------------------------- |
 | GET    | `/api/health` | —                          | `{ "ok": true }`                                                                |
 | POST   | `/api/scan`   | `{ "basePath": "<dir>" }`  | `{ "basePath", "projects": [{ id, name, path, kind, hasPackageJson, hasGit }] }` |
+| GET    | `/api/gizmo/tasks` | —                     | `{ "ok", "generatedAt", "total", "failedTesting", "environments": [{ "name", "ok", "count", "failedTesting", "modules": [{ "name", "count", "failedTesting", "nextDate" }] }] }` |
 
 Una ruta inválida o inexistente devuelve HTTP `400` con `{ "error": "<mensaje>" }`.
+
+Las tareas de Gizmo (`GET /api/gizmo/tasks`) consultan dos entornos (DEMO y
+APP). Las URLs y los tokens se resuelven en el **bridge**, nunca en el
+navegador: se toman de las variables de entorno `GIZMO_DEMO_TOKEN` /
+`GIZMO_APP_TOKEN` si están definidas; si no, se **leen en runtime** del archivo
+del agente de opencode (`GIZMO_AGENT_FILE`, por defecto
+`~/.config/opencode/agent/gizmo.md`). Los tokens, las URLs y los correos
+personales **nunca se commitean** en el repositorio.
 
 ### WebSocket (`/ws`)
 
@@ -175,10 +196,12 @@ Todos los frames son JSON `{ type, payload }`.
 | `log`               | `{ projectId, stream, line, ts }`    | Por cada línea de salida del proceso          |
 | `process:exit`      | `{ projectId, code, signal }`        | Al terminar una ejecución                     |
 | `concurrency:state` | `{ max }`                            | Al conectar y al cambiar la concurrencia      |
+| `gizmo:module`      | `{ projectId, state, sessionId?, question?, summary?, error? }` | Cada cambio de estado de un worker de Gizmo |
 | `error`             | `{ message }`                        | Ante un mensaje o una acción inválida         |
 
 Estados posibles: `idle`, `active`, `gentle-running`, `error`, `stopped`.
-Streams posibles: `stdout`, `stderr`, `gentle`.
+Streams posibles: `stdout`, `stderr`, `gentle`, `gizmo`. Estados de Gizmo:
+`queued`, `working`, `awaiting`, `done`, `error`.
 
 **Frontend → Bridge**
 
@@ -189,10 +212,15 @@ Streams posibles: `stdout`, `stderr`, `gentle`.
 | `agent:prompt`    | `{ projectId, cwd, message, agent?, attachments? }` | Lanza `opencode run` (objetivo + adjuntos) |
 | `set:concurrency` | `{ max }`                          | Cambia el límite de concurrencia (0 = ∞)  |
 | `scan:request`    | `{ basePath }`                     | Pide un escaneo por WebSocket             |
+| `gizmo:work`      | `{ targets: [{ projectId, cwd, name }] }` | Pone a trabajar a Gizmo en varios módulos |
+| `gizmo:chat`      | `{ targetId, cwd, name, message }` | Envía un mensaje de chat a Gizmo (continúa la sesión) |
+| `gizmo:answer`    | `{ projectId, answer }`            | Responde una pregunta y continúa la sesión |
+| `gizmo:stop`      | `{ projectId }`                    | Detiene el worker de Gizmo de un módulo   |
 
 `attachments` es una lista de `{ name, mime, dataBase64 }` (máximo 3, ~8 MB
-cada uno). `projectId` puede ser un proyecto real o el objetivo virtual
-`__main__` (la Consola principal).
+cada uno). `projectId` puede ser un proyecto real o un objetivo virtual:
+`__main__` (la Consola principal / orquestador) o `__gizmo__` (el asistente
+Gizmo).
 
 ### Notas de comportamiento
 
@@ -202,8 +230,18 @@ cada uno). `projectId` puede ser un proyecto real o el objetivo virtual
 - Agentes por defecto: `gentle-orchestrator` para el objetivo `__main__`
   (Orquestador gentle-ai) y `gentle-ai-worker` para los proyectos. Se pueden
   sobreescribir con `VEGA_MAIN_AGENT` y `VEGA_PROJECT_AGENT`.
+- El chat de **Gizmo (asistente)** (`__gizmo__`) no pasa por `processManager`:
+  lo atiende `gizmoManager.chat`, que fija el agente `gizmo` y continúa la misma
+  sesión con `--session <id>`. Sus respuestas llegan con `projectId: '__gizmo__'`
+  y stream `gizmo`.
 - La salida se emite línea por línea. Toda línea que mencione `gentle-ai` se
   emite con `stream: "gentle"` y pone el proyecto en `gentle-running`.
+- El flujo **Trabajar tareas** lanza el agente `gizmo` con `opencode run --agent
+  gizmo --format json` y **un proceso por turno**. Como no hay interfaz
+  interactiva, Gizmo cierra cada turno con los marcadores `[[VEGA_QUESTION]]` /
+  `[[/VEGA_QUESTION]]` (pide una decisión) o `[[VEGA_DONE]]` / `[[/VEGA_DONE]]`
+  (terminó); el bridge retoma la **misma sesión** con `--session <id>` al
+  responder.
 - El límite de concurrencia por defecto es **sin límite** (`0`); se puede fijar
   al arrancar el bridge con la variable de entorno `MAX_CONCURRENCY`.
 - CORS está habilitado en el bridge; el frontend deduce el host del bridge a
@@ -219,7 +257,9 @@ vega-dashboard/
 │  │  ├─ scanner.js          # Detección de directorios y proyectos
 │  │  ├─ processManager.js   # Ciclo de vida de procesos + concurrencia
 │  │  ├─ wsHub.js            # Hub WebSocket + enrutamiento de mensajes
-│  │  └─ spawnCommand.js     # Spawn seguro multiplataforma (comillas en Windows)
+│  │  ├─ spawnCommand.js     # Spawn seguro multiplataforma (comillas en Windows)
+│  │  ├─ gizmo.js            # Consulta tareas pendientes de Gizmo (DEMO/APP)
+│  │  └─ gizmoManager.js     # Turnos de trabajo del agente Gizmo por módulo
 │  └─ scripts/
 │     └─ check-quoting.js    # Verificación del entrecomillado de Windows
 ├─ frontend/
@@ -230,7 +270,7 @@ vega-dashboard/
 │     ├─ main.js
 │     ├─ style.css
 │     ├─ composables/useBridge.js
-│     └─ components/         # ControlBar, ModuleSidebar, ModulePicker, CameraGrid, CameraCard, MainConsole, ConsoleDrawer, CommandInput, StatusBadge
+│     └─ components/         # ControlBar, ModuleSidebar, ModulePicker, CameraGrid, CameraCard, MainConsole, ConsoleDrawer, CommandInput, StatusBadge, GizmoAssistant, GizmoWork
 ├─ package.json
 ├─ AGENTS.md
 └─ README.md

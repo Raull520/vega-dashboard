@@ -27,3 +27,6 @@ desktop.ini
 .vscode/
 .idea/
 *.swp
+
+# Tooling (índice local de CodeGraph)
+.codegraph/

@@ -6,11 +6,12 @@
  * la ventana y plegable. Permite escribir o pegar una instrucción (con imágenes
  * adjuntas) y enviarla al objetivo elegido:
  *  - "Orquestador (gentle-ai)" (valor `__main__`): chatea en este panel.
+ *  - "Gizmo (asistente)" (valor `__gizmo__`): chatea en este panel.
  *  - Un módulo: envía la instrucción a la consola de ese módulo.
  *
  * Plegada muestra solo una barra de composición compacta; desplegada revela el
- * panel de conversación/terminal del orquestador por encima de la barra. Esto
- * libera alto para la vista del módulo.
+ * panel de conversación/terminal del objetivo ACTUALMENTE seleccionado por
+ * encima de la barra. Esto libera alto para la vista del módulo.
  *
  * Atajos de teclado:
  *  - Enter: envía.
@@ -22,6 +23,8 @@ import ConsoleDrawer from './ConsoleDrawer.vue';
 
 // Objetivo virtual del orquestador gentle-ai (debe coincidir con el bridge).
 const MAIN_TARGET = '__main__';
+// Objetivo virtual del asistente Gizmo (debe coincidir con el bridge).
+const GIZMO_TARGET = '__gizmo__';
 // Límites de adjuntos (espejo de los límites que aplica el bridge).
 const MAX_ATTACHMENTS = 3;
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
@@ -35,13 +38,13 @@ const props = defineProps({
     type: String,
     default: ''
   },
-  mainLogs: {
-    type: Array,
-    default: () => []
+  logs: {
+    type: Object,
+    default: () => ({})
   },
-  mainStatus: {
-    type: String,
-    default: 'idle'
+  statuses: {
+    type: Object,
+    default: () => ({})
   },
   connected: {
     type: Boolean,
@@ -53,13 +56,13 @@ const emit = defineEmits(['send', 'clear-logs']);
 
 // Texto del campo multilínea.
 const text = ref('');
-// Objetivo seleccionado (id de proyecto o `__main__`).
+// Objetivo seleccionado (id de proyecto o un objetivo virtual).
 const target = ref(MAIN_TARGET);
 // Adjuntos ya leídos a base64 y listos para enviar.
 const attachments = ref([]);
 // Mensaje corto de estado ("→ Enviado a ...").
 const notice = ref('');
-// Panel del orquestador plegado/desplegado (arranca desplegado).
+// Panel de conversación plegado/desplegado (arranca desplegado).
 const collapsed = ref(false);
 // Referencias al input de archivos y al textarea.
 const fileInput = ref(null);
@@ -67,9 +70,11 @@ const textarea = ref(null);
 // Contador para ids locales de adjuntos.
 let attachmentSeq = 0;
 
-// Lista de objetivos: primero el orquestador, luego cada proyecto escaneado.
+// Lista de objetivos: primero los virtuales (orquestador y Gizmo), luego cada
+// proyecto escaneado.
 const targetOptions = computed(() => [
   { value: MAIN_TARGET, label: 'Orquestador (gentle-ai)', path: props.workspaceRoot },
+  { value: GIZMO_TARGET, label: 'Gizmo (asistente)', path: props.workspaceRoot },
   ...props.projects.map((project) => ({
     value: project.id,
     label: project.name,
@@ -83,6 +88,12 @@ const currentTarget = computed(
 );
 
 const isMainTarget = computed(() => target.value === MAIN_TARGET);
+const isGizmoTarget = computed(() => target.value === GIZMO_TARGET);
+
+// Logs y estado del objetivo ACTUALMENTE seleccionado. Así el panel muestra la
+// conversación/terminal del objetivo elegido, no siempre la del orquestador.
+const currentLogs = computed(() => props.logs[target.value] || []);
+const currentStatus = computed(() => props.statuses[target.value] || 'idle');
 
 // Si la lista de proyectos cambia y el objetivo elegido desapareció, volvemos
 // al orquestador.
@@ -95,8 +106,8 @@ watch(
   }
 );
 
-// Etiqueta legible del estado del orquestador.
-const mainStatusLabel = computed(() => {
+// Etiqueta legible del estado del objetivo actual.
+const currentStatusLabel = computed(() => {
   const MAP = {
     active: 'activo',
     'gentle-running': 'trabajando',
@@ -104,11 +115,13 @@ const mainStatusLabel = computed(() => {
     stopped: 'detenido',
     idle: 'inactivo'
   };
-  return MAP[props.mainStatus] || props.mainStatus;
+  return MAP[currentStatus.value] || currentStatus.value;
 });
 
-/** ¿El orquestador está trabajando ahora? (para resaltar el estado). */
-const mainBusy = computed(() => props.mainStatus === 'gentle-running' || props.mainStatus === 'active');
+/** ¿El objetivo actual está trabajando ahora? (para resaltar el estado). */
+const currentBusy = computed(
+  () => currentStatus.value === 'gentle-running' || currentStatus.value === 'active'
+);
 
 /** Cambia al siguiente objetivo (usado por Tab). */
 function cycleTarget() {
@@ -234,7 +247,9 @@ function submit() {
   }
 
   const option = currentTarget.value;
-  const cwd = isMainTarget.value ? props.workspaceRoot : option?.path || '';
+  // Los objetivos virtuales (`__main__` y `__gizmo__`) corren en la raíz del
+  // workspace; un módulo, en su propia ruta.
+  const cwd = isMainTarget.value || isGizmoTarget.value ? props.workspaceRoot : option?.path || '';
   // El bridge exige un mensaje no vacío: si solo hay imágenes, usamos un texto
   // por defecto para acompañarlas.
   const finalMessage = message || (attachments.value.length > 0 ? 'Analizá la imagen adjunta.' : '');
@@ -252,7 +267,9 @@ function submit() {
 
   notice.value = isMainTarget.value
     ? '→ Enviado al orquestador (gentle-ai)'
-    : `→ Enviado a ${option?.label || target.value}`;
+    : isGizmoTarget.value
+      ? '→ Enviado a Gizmo (asistente)'
+      : `→ Enviado a ${option?.label || target.value}`;
 
   text.value = '';
   clearAttachments();
@@ -261,23 +278,23 @@ function submit() {
 
 <template>
   <section class="shrink-0 border-t border-sky/60 bg-white/95 shadow-[0_-4px_14px_rgba(2,16,36,0.07)] backdrop-blur-md">
-    <!-- Panel del orquestador (conversación/terminal). Se oculta al plegar. -->
+    <!-- Panel de conversación/terminal del objetivo actual. Se oculta al plegar. -->
     <div v-show="!collapsed" class="border-b border-sky/50 px-3 pt-2 sm:px-4">
       <div class="mb-1.5 flex flex-wrap items-center gap-2">
         <i class="fa-solid fa-robot text-sm text-steel" aria-hidden="true"></i>
-        <span class="text-[11px] font-semibold uppercase tracking-wide text-mid">Orquestador (gentle-ai)</span>
+        <span class="text-[11px] font-semibold uppercase tracking-wide text-mid">{{ currentTarget?.label }}</span>
         <span
           class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] normal-case"
-          :class="mainBusy ? 'bg-navy text-white vega-pulse' : 'bg-ice/70 text-mid'"
+          :class="currentBusy ? 'bg-navy text-white vega-pulse' : 'bg-ice/70 text-mid'"
         >
-          {{ mainStatusLabel }}
+          {{ currentStatusLabel }}
         </span>
         <span class="console-font truncate text-[10px] text-sky" :title="workspaceRoot">
           {{ workspaceRoot }}
         </span>
       </div>
       <div class="pb-2">
-        <ConsoleDrawer :logs="mainLogs" @clear="emit('clear-logs', '__main__')" />
+        <ConsoleDrawer :logs="currentLogs" @clear="emit('clear-logs', target.value)" />
       </div>
     </div>
 
@@ -317,7 +334,7 @@ function submit() {
         <div class="flex items-center gap-1.5 rounded-lg border border-sky/70 bg-ice/50 px-2 py-1.5">
           <i
             class="fa-solid text-xs text-steel"
-            :class="isMainTarget ? 'fa-robot' : 'fa-cube'"
+            :class="isMainTarget || isGizmoTarget ? 'fa-robot' : 'fa-cube'"
             aria-hidden="true"
           ></i>
           <select
@@ -375,12 +392,12 @@ function submit() {
           <span class="hidden sm:inline">Enviar</span>
         </button>
 
-        <!-- Botón para plegar/desplegar el panel del orquestador. -->
+        <!-- Botón para plegar/desplegar el panel de conversación. -->
         <button
           type="button"
           class="flex items-center gap-1.5 rounded-lg border border-steel bg-white px-2.5 py-2 text-xs text-navy transition hover:bg-ice"
-          :title="collapsed ? 'Mostrar el panel del orquestador' : 'Ocultar el panel del orquestador'"
-          :aria-label="collapsed ? 'Mostrar el panel del orquestador' : 'Ocultar el panel del orquestador'"
+          :title="collapsed ? 'Mostrar el panel de conversación' : 'Ocultar el panel de conversación'"
+          :aria-label="collapsed ? 'Mostrar el panel de conversación' : 'Ocultar el panel de conversación'"
           @click="collapsed = !collapsed"
         >
           <i class="fa-solid" :class="collapsed ? 'fa-chevron-up' : 'fa-chevron-down'" aria-hidden="true"></i>

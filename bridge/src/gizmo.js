@@ -1,0 +1,203 @@
+/**
+ * gizmo.js
+ * ---------------------------------------------------------------------------
+ * Responsabilidad: resolver, en tiempo de ejecución, los dos entornos de
+ * Acme (DEMO y APP) definidos en el agente Gizmo, consultar sus tareas
+ * pendientes y devolver un resumen agregado por entorno y por módulo.
+ *
+ * IMPORTANTE (seguridad): las URLs (incluyen correos personales) y los tokens
+ * NUNCA se escriben en este archivo ni en el repositorio. Se leen en runtime
+ * desde el archivo del agente Gizmo (o desde variables de entorno) y jamás se
+ * imprimen en logs.
+ */
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// Estados de tarea que Gizmo considera "pendientes" y que pedimos a la API.
+const REQUESTED_STATUSES = ['PENDING', 'FAILED_TESTING'];
+
+/**
+ * Resuelve la ruta del archivo del agente Gizmo. Se puede forzar con la
+ * variable de entorno GIZMO_AGENT_FILE; si no, se usa la ruta convencional
+ * dentro del home del usuario.
+ */
+function resolveAgentFile() {
+  if (process.env.GIZMO_AGENT_FILE) {
+    return process.env.GIZMO_AGENT_FILE;
+  }
+  return path.join(os.homedir(), '.config', 'opencode', 'agent', 'gizmo.md');
+}
+
+/**
+ * Resuelve la configuración de los dos entornos leyendo el archivo del agente.
+ *
+ * Devuelve un array de descriptores `{ name, url, token }` en orden DEMO, APP.
+ * Si el archivo no se puede leer o le faltan datos, el entorno correspondiente
+ * queda con `url`/`token` en `null` y se resolverá como error más adelante; la
+ * llamada completa NO se descarta.
+ */
+async function resolveEnvironments() {
+  const agentFile = resolveAgentFile();
+
+  let raw = '';
+  try {
+    raw = await fs.readFile(agentFile, 'utf8');
+  } catch {
+    // Best-effort: si no se puede leer, seguimos con URLs/tokens nulos y cada
+    // entorno se reportará como error sin tirar toda la consulta.
+    raw = '';
+  }
+
+  // URLs de tareas entre backticks que contengan `my_tasks` (la primera es
+  // DEMO y la segunda APP, según el orden del archivo).
+  const urls = [...raw.matchAll(/`([^`]*my_tasks[^`]*)`/g)].map((match) => match[1]);
+
+  // Tokens declarados como `token DEMO: \`...\`` y `token APP: \`...\``.
+  const parsedDemoToken = (raw.match(/token\s+DEMO\s*:\s*`([^`]+)`/i) || [])[1] || null;
+  const parsedAppToken = (raw.match(/token\s+APP\s*:\s*`([^`]+)`/i) || [])[1] || null;
+
+  return [
+    {
+      name: 'DEMO',
+      url: urls[0] || null,
+      // La variable de entorno tiene prioridad sobre el valor del archivo.
+      token: process.env.GIZMO_DEMO_TOKEN || parsedDemoToken
+    },
+    {
+      name: 'APP',
+      url: urls[1] || null,
+      token: process.env.GIZMO_APP_TOKEN || parsedAppToken
+    }
+  ];
+}
+
+/**
+ * Agrupa las tareas de un entorno por módulo (clave case-insensitive) y
+ * devuelve el resumen del entorno.
+ *
+ * Por módulo: cantidad, cantidad con FAILED_TESTING y la fecha de entrega más
+ * próxima. Los módulos se ordenan por fecha más próxima (sin fecha al final) y,
+ * a igualdad de fecha, por cantidad descendente.
+ */
+function summarizeEnvironment(name, results) {
+  const modulesByKey = new Map();
+  let failedTesting = 0;
+
+  for (const task of results) {
+    const moduleName = task?.module?.name || 'Sin módulo';
+    const key = String(moduleName).toLowerCase();
+
+    let entry = modulesByKey.get(key);
+    if (!entry) {
+      entry = { name: moduleName, count: 0, failedTesting: 0, nextDate: null };
+      modulesByKey.set(key, entry);
+    }
+
+    entry.count += 1;
+
+    if (task?.status === 'FAILED_TESTING') {
+      entry.failedTesting += 1;
+      failedTesting += 1;
+    }
+
+    const date = task?.task_estimated_resolution_date;
+    if (typeof date === 'string' && date) {
+      if (!entry.nextDate || date < entry.nextDate) {
+        entry.nextDate = date;
+      }
+    }
+  }
+
+  const modules = [...modulesByKey.values()].sort((a, b) => {
+    // Las fechas nulas van al final.
+    if (a.nextDate && b.nextDate) {
+      if (a.nextDate !== b.nextDate) {
+        return a.nextDate < b.nextDate ? -1 : 1;
+      }
+    } else if (a.nextDate && !b.nextDate) {
+      return -1;
+    } else if (!a.nextDate && b.nextDate) {
+      return 1;
+    }
+    // A igualdad de fecha (o ambas nulas): más tareas primero.
+    return b.count - a.count;
+  });
+
+  return { name, ok: true, count: results.length, failedTesting, modules };
+}
+
+/**
+ * Consulta un entorno y devuelve su resumen o su estado de error. Nunca lanza:
+ * un entorno que falla no debe tumbar al otro.
+ */
+async function fetchEnvironment(environment) {
+  const { name, url, token } = environment;
+
+  if (!url || !token) {
+    return { name, ok: false, error: 'Configuración incompleta' };
+  }
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({ status: REQUESTED_STATUSES })
+    });
+
+    if (!response.ok) {
+      return { name, ok: false, error: `HTTP ${response.status}` };
+    }
+
+    const payload = await response.json();
+    const results = Array.isArray(payload?.results) ? payload.results : [];
+    return summarizeEnvironment(name, results);
+  } catch (err) {
+    return { name, ok: false, error: err?.message || 'Error de red' };
+  }
+}
+
+/**
+ * Consulta las tareas pendientes de ambos entornos en paralelo y devuelve el
+ * resumen agregado.
+ *
+ * Forma de la respuesta:
+ *   { ok, generatedAt, total, failedTesting, environments: [...] }
+ *
+ * `total` y `failedTesting` suman solo los entornos que respondieron bien.
+ * Si la resolución de configuración falla por completo, devuelve
+ * `{ ok: false, error, environments: [] }`.
+ */
+export async function fetchGizmoTasks() {
+  let environmentsConfig;
+  try {
+    environmentsConfig = await resolveEnvironments();
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo resolver la configuración de Gizmo', environments: [] };
+  }
+
+  // Promise.all garantiza concurrencia y que un fallo no rechace al otro.
+  const environments = await Promise.all(environmentsConfig.map(fetchEnvironment));
+
+  let total = 0;
+  let failedTesting = 0;
+  for (const environment of environments) {
+    if (environment.ok) {
+      total += environment.count;
+      failedTesting += environment.failedTesting;
+    }
+  }
+
+  return {
+    ok: true,
+    generatedAt: Date.now(),
+    total,
+    failedTesting,
+    environments
+  };
+}
+
+export default fetchGizmoTasks;

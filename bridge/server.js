@@ -16,7 +16,9 @@ import express from 'express';
 import cors from 'cors';
 
 import { scanProjects } from './src/scanner.js';
+import { fetchGizmoTasks } from './src/gizmo.js';
 import { ProcessManager } from './src/processManager.js';
+import { GizmoManager } from './src/gizmoManager.js';
 import { createWsHub } from './src/wsHub.js';
 
 // Puerto del bridge (se puede cambiar con la variable PORT).
@@ -34,10 +36,13 @@ const server = http.createServer(app);
 
 // El ProcessManager es el dueño de las cámaras y de los procesos hijos.
 const processManager = new ProcessManager({ maxConcurrency: DEFAULT_MAX_CONCURRENCY });
-// El hub comparte el mismo servidor HTTP y usa el ProcessManager.
+// El GizmoManager orquesta los turnos de trabajo del agente Gizmo.
+const gizmoManager = new GizmoManager();
+// El hub comparte el mismo servidor HTTP y usa el ProcessManager + GizmoManager.
 const hub = createWsHub({
   server,
   processManager,
+  gizmoManager,
   scan: scanProjects
 });
 
@@ -59,6 +64,17 @@ app.post('/api/scan', async (req, res) => {
   }
 });
 
+// Tareas pendientes de Gizmo (entornos DEMO y APP de Acme). El resumen se
+// calcula en el bridge para no exponer tokens ni URLs al frontend.
+app.get('/api/gizmo/tasks', async (_req, res) => {
+  try {
+    const result = await fetchGizmoTasks();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || 'Gizmo tasks failed' });
+  }
+});
+
 // Cualquier otra ruta devuelve 404 en JSON.
 app.use((_req, res) => {
   res.status(404).json({ error: 'Not found' });
@@ -74,6 +90,7 @@ server.listen(PORT, () => {
 function shutdown() {
   console.log('[vega-bridge] Shutting down, stopping child processes...');
   processManager.stopAll();
+  gizmoManager.stopAll();
   hub.close().finally(() => {
     server.close(() => process.exit(0));
     // Red de seguridad por si algún socket mantiene vivo el servidor.

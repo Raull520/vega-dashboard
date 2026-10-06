@@ -47,6 +47,10 @@ export function useBridge() {
   const maxConcurrency = ref(2);
   const lastError = ref(null);
 
+  // Estado de los "trabajos" de Gizmo: mapa projectId -> último payload
+  // `gizmo:module` recibido (`{ projectId, state, question?, summary?, error? }`).
+  const gizmoModules = reactive({});
+
   // Logs y estado del objetivo virtual de la consola principal (`__main__`).
   // Son atajos de conveniencia sobre los mapas ya existentes.
   const mainLogs = computed(() => logs['__main__'] || []);
@@ -126,6 +130,13 @@ export function useBridge() {
       case 'concurrency:state':
         maxConcurrency.value = payload.max;
         break;
+      case 'gizmo:module':
+        // Guardamos el último estado del worker de ese módulo. El bridge no
+        // reenvía el nombre; el frontend lo reconstruye desde los módulos cargados.
+        if (payload.projectId) {
+          gizmoModules[payload.projectId] = { ...payload };
+        }
+        break;
       case 'error':
         lastError.value = payload.message || 'Unknown bridge error';
         console.error('[vega] bridge error:', lastError.value);
@@ -203,6 +214,19 @@ export function useBridge() {
     }
   }
 
+  /**
+   * Consulta el resumen de tareas pendientes de Gizmo. No lanza: ante
+   * cualquier error devuelve un objeto con `{ ok: false, error }`.
+   */
+  async function fetchGizmoTasks() {
+    try {
+      const response = await fetch(`${httpBase}/api/gizmo/tasks`);
+      return await response.json();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
   /** Activa una cámara (reserva un lugar de concurrencia). No lanza procesos. */
   function start(project) {
     if (!project) {
@@ -238,6 +262,19 @@ export function useBridge() {
   }
 
   /**
+   * Envía un mensaje al asistente Gizmo como conversación interactiva. El
+   * bridge lanza `opencode run --agent gizmo --format json` y continúa la
+   * misma sesión en los mensajes siguientes; la respuesta vuelve como `log`
+   * con `stream: 'gizmo'` y el `targetId` como `projectId`.
+   */
+  function sendGizmoChat({ targetId, cwd, name, message } = {}) {
+    if (!targetId) {
+      return false;
+    }
+    return send('gizmo:chat', { targetId, cwd, name, message });
+  }
+
+  /**
    * Envía un prompt al proyecto. El bridge lanzará `opencode run` (modo no
    * interactivo) en el cwd del proyecto y devolverá la salida por el WebSocket.
    */
@@ -256,6 +293,24 @@ export function useBridge() {
   /** Borra los logs de un proyecto. */
   function clearLogs(projectId) {
     logs[projectId] = [];
+  }
+
+  /**
+   * Pone a trabajar a Gizmo sobre una lista de objetivos. Cada objetivo es
+   * `{ projectId, cwd, name }` y el bridge lanza un worker independiente.
+   */
+  function startGizmoWork(targets) {
+    return send('gizmo:work', { targets });
+  }
+
+  /** Responde una pregunta pendiente de un worker de Gizmo y continúa su sesión. */
+  function answerGizmo(projectId, answer) {
+    return send('gizmo:answer', { projectId, answer });
+  }
+
+  /** Detiene el worker de Gizmo de un módulo. */
+  function stopGizmo(projectId) {
+    return send('gizmo:stop', { projectId });
   }
 
   /** Cierra la conexión y cancela reconexiones (al desmontar la app). */
@@ -287,13 +342,19 @@ export function useBridge() {
     lastError,
     mainLogs,
     mainStatus,
+    gizmoModules,
     scan,
+    fetchGizmoTasks,
     start,
     stop,
     promptAgent,
     sendPrompt,
+    sendGizmoChat,
     setConcurrency,
     clearLogs,
+    startGizmoWork,
+    answerGizmo,
+    stopGizmo,
     disconnect
   };
 }

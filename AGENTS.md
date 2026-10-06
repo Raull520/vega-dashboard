@@ -29,7 +29,9 @@ vega-dashboard/
 │  │  ├─ scanner.js             # Detecta proyectos dentro de una carpeta base
 │  │  ├─ processManager.js      # Administra módulos activados y `opencode run`
 │  │  ├─ wsHub.js               # Servidor WebSocket y enrutamiento de mensajes
-│  │  └─ spawnCommand.js        # Lanza procesos hijos de forma segura (Windows/POSIX)
+│  │  ├─ spawnCommand.js        # Lanza procesos hijos de forma segura (Windows/POSIX)
+│  │  ├─ gizmo.js               # Consulta tareas pendientes de Gizmo (DEMO/APP)
+│  │  └─ gizmoManager.js        # Orquesta los turnos de trabajo del agente Gizmo
 │  └─ scripts/
 │     ├─ check-quoting.js       # Verifica el entrecomillado de Windows
 │     ├─ fake-opencode.js       # Doble de prueba (imprime sus argumentos)
@@ -37,6 +39,8 @@ vega-dashboard/
 ├─ frontend/                    # Aplicación de interfaz (Vue)
 │  ├─ index.html                # HTML raíz donde se monta Vue
 │  ├─ vite.config.js            # Configuración de Vite (Vue + Tailwind)
+│  ├─ public/
+│  │  └─ gizmo.png              # Avatar del asistente flotante Gizmo
 │  └─ src/
 │     ├─ main.js                # Crea y monta la app Vue
 │     ├─ style.css              # Estilos globales (Tailwind + detalles propios)
@@ -52,7 +56,9 @@ vega-dashboard/
 │        ├─ MainConsole.vue     # Consola principal plegable al pie + objetivo
 │        ├─ ConsoleDrawer.vue   # Panel de logs plegable
 │        ├─ CommandInput.vue    # Campo para escribir una instrucción
-│        └─ StatusBadge.vue     # Etiqueta de estado del módulo
+│        ├─ StatusBadge.vue     # Etiqueta de estado del módulo
+│        ├─ GizmoAssistant.vue  # Asistente flotante: tareas pendientes de Gizmo
+│        └─ GizmoWork.vue       # Sección "Trabajar tareas": elección y progreso
 ├─ package.json                 # Scripts raíz (install, dev, build, check)
 ├─ README.md                    # Guía rápida de instalación y uso
 └─ AGENTS.md                    # Este archivo
@@ -188,8 +194,10 @@ zonas:
    un módulo en la barra lateral, la grilla lo trae a la vista con un scroll
    suave.
 4. **Consola principal** (`MainConsole.vue`, al pie): consola plegable del
-   orquestador. Su lista de objetivos incluye el **orquestador** (`__main__`) y
-   los **módulos cargados**.
+   workspace. Su lista de objetivos incluye el **Orquestador (gentle-ai)**
+   (`__main__`), **Gizmo (asistente)** (`__gizmo__`) y los **módulos cargados**.
+   El panel muestra la **conversación/estado del objetivo seleccionado**, no
+   siempre la del orquestador.
 
 **Grilla equilibrada y modo foco**: la cantidad de columnas se calcula según los
 módulos cargados (`ceil(sqrt(n))`), así 4 módulos forman una **cruz 2x2** que
@@ -215,6 +223,21 @@ cuando recibe un prompt. La concurrencia es **ilimitada por defecto** (`0`).
 módulos cargados) y `vega:selectedModule` (id resaltado) se guardan en
 `App.vue`. Así el dashboard restaura los módulos y el resaltado al recargar.
 
+### Contrato REST
+
+Además del WebSocket, el bridge expone rutas HTTP por `fetch`.
+
+| Método | Ruta               | Cuerpo                    | Respuesta                                                                        |
+| ------ | ------------------ | ------------------------- | -------------------------------------------------------------------------------- |
+| GET    | `/api/health`      | —                         | `{ ok: true }`                                                                   |
+| POST   | `/api/scan`        | `{ basePath: "<dir>" }`   | `{ basePath, projects: [...] }`                                                  |
+| GET    | `/api/gizmo/tasks` | —                         | `{ ok, generatedAt, total, failedTesting, environments: [...] }` (ver detalle)   |
+
+`GET /api/gizmo/tasks` devuelve el resumen de tareas pendientes de Acme. Cada
+entorno tiene la forma `{ name, ok, count, failedTesting, modules: [ { name, count, failedTesting, nextDate } ] }`; un
+entorno que falla devuelve `{ name, ok: false, error }` y no impide que el otro
+responda. `generatedAt` es la marca de tiempo (milisegundos) del cálculo.
+
 ### Contrato de WebSocket
 
 Todos los frames son JSON con la forma `{ type, payload }`.
@@ -228,10 +251,12 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 | `log`              | `{ projectId, stream, line, ts }`         | Cada línea de salida del proceso         |
 | `process:exit`     | `{ projectId, code, signal }`             | Al terminar una ejecución                |
 | `concurrency:state`| `{ max }`                                 | Al conectar y al cambiar la concurrencia |
+| `gizmo:module`     | `{ projectId, state, sessionId?, question?, summary?, error? }` | Cada cambio de estado de un worker de Gizmo |
 | `error`            | `{ message }`                             | Ante un mensaje o acción inválida        |
 
 `status` es uno de: `idle`, `active`, `gentle-running`, `error`, `stopped`.
-`stream` es uno de: `stdout`, `stderr`, `gentle`.
+`stream` es uno de: `stdout`, `stderr`, `gentle`, `gizmo`.
+`state` de Gizmo es uno de: `queued`, `working`, `awaiting`, `done`, `error`.
 
 **Frontend → Bridge**
 
@@ -242,13 +267,107 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 | `agent:prompt`    | `{ projectId, cwd, message, agent?, attachments? }` | Lanza `opencode run` (objetivo + adjuntos) |
 | `set:concurrency` | `{ max }`                                 | Cambia el límite de concurrencia (0 = ∞)   |
 | `scan:request`    | `{ basePath }`                            | Pide un escaneo por WebSocket              |
+| `gizmo:work`      | `{ targets: [{ projectId, cwd, name }] }` | Pone a trabajar a Gizmo en varios módulos  |
+| `gizmo:chat`      | `{ targetId, cwd, name, message }`        | Envía un mensaje de chat a Gizmo (continúa la sesión) |
+| `gizmo:answer`    | `{ projectId, answer }`                   | Responde una pregunta y continúa la sesión |
+| `gizmo:stop`      | `{ projectId }`                           | Detiene el worker de Gizmo de un módulo    |
 
 `attachments` es un array de `{ name, mime, dataBase64 }` (máximo 3, ~8 MB cada
 uno; los más grandes se rechazan con un mensaje `error`). `agent` es opcional.
 
-`projectId` puede ser un proyecto real o el objetivo virtual `__main__` (la
-consola principal). Los eventos `project:state`, `log` y `process:exit` de ese
-objetivo también llegan con `projectId: '__main__'`.
+`projectId` puede ser un proyecto real o un objetivo virtual: `__main__` (la
+consola principal / orquestador) o `__gizmo__` (el asistente Gizmo). Los eventos
+`project:state`, `log` y `process:exit` de esos objetivos también llegan con su
+mismo `projectId` (`'__main__'` o `'__gizmo__'`). Las respuestas del chat de
+Gizmo llegan como `log` con `projectId: '__gizmo__'` y `stream: "gizmo"`.
+
+### Asistente flotante Gizmo
+
+`GizmoAssistant.vue` se monta en `App.vue` y se **superpone** al shell (layout
+`fixed`). Es un **botón flotante y arrastrable** con el avatar de Gizmo
+(`/gizmo.png`, servido desde `frontend/public/gizmo.png`). El arrastre usa
+eventos de puntero, por lo que funciona con **mouse y con touch**; la posición
+se guarda en `localStorage` con la clave `vega:gizmoPos` y se restaura al
+recargar (acotada para que el botón siempre quede dentro de la ventana).
+
+- Sobre el botón se muestra una **insignia** con el total de tareas pendientes
+  (roja si hay tareas en `FAILED_TESTING`).
+- Un **click sin arrastre** abre un **panel** con el total, el **desglose por
+  entorno** (DEMO / APP) y por módulo, la hora de actualización y un **botón de
+  refresco** que vuelve a consultar.
+- Al montar hace una consulta y luego refresca bajo demanda. El componente no
+  conoce el bridge: recibe una función `fetchTasks` (en `App.vue` es
+  `fetchGizmoTasks` de `useBridge.js`, que pega contra `GET /api/gizmo/tasks`).
+
+**Resolución de tokens (sin secretos en el repo).** Por entorno, el bridge usa
+las variables de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` si están
+definidas; si no, **parsea en runtime** el archivo del agente de opencode (ruta
+en la variable `GIZMO_AGENT_FILE`, por defecto
+`~/.config/opencode/agent/gizmo.md`) para extraer las dos URLs de tareas y los
+valores `token DEMO:` / `token APP:`. Los tokens, las URLs y los correos
+personales **nunca se commitean y nunca llegan al navegador**: el bridge consulta
+las APIs y envía al frontend solo el resumen agregado. Si a un entorno le falta
+configuración, ese entorno se reporta con `ok: false` y un `error`, y el otro
+entorno sigue funcionando.
+
+### Trabajar tareas (Gizmo en paralelo)
+
+Dentro del panel de Gizmo, el botón **Trabajar tareas** despliega la sección
+`GizmoWork.vue`. Ahí se eligen los módulos con tareas pendientes (la lista sale
+del resumen de tareas, deduplicada por nombre) y el botón *Poner a trabajar*
+lanza a Gizmo sobre todos los elegidos **en paralelo y en segundo plano**.
+
+- En `App.vue`, cada nombre elegido se traduce a un objetivo
+  `{ projectId, cwd, name }` (si el módulo no estaba cargado, se agrega a la
+  grilla de cámaras) y se envía `gizmo:work`.
+- En el bridge, `gizmoManager.js` mantiene **un worker por módulo** con una
+  máquina de estados. Los workers son independientes: varios corren a la vez.
+- El progreso de cada módulo aparece como líneas en su consola (stream
+  `gizmo`) y como una fila de estado dentro del panel. Los estados se muestran
+  en español.
+
+**Máquina de estados del worker**
+
+| Estado     | Etiqueta en el panel    | Significado                                            |
+| ---------- | ----------------------- | ------------------------------------------------------ |
+| `queued`   | En cola                 | El worker se creó y el primer turno está por arrancar. |
+| `working`  | Trabajando              | Hay un turno `opencode run` en ejecución.              |
+| `awaiting` | Esperando tu decisión   | El turno pidió una decisión (marcador de pregunta).    |
+| `done`     | Listo                   | El módulo terminó (marcador de fin o turno sin más).   |
+| `error`    | Error                   | El proceso falló o no se pudo lanzar.                  |
+
+**Un turno = un proceso.** `opencode run` es headless: el agente no puede
+preguntar y esperar dentro del mismo proceso, y no existe la herramienta
+`question`. Por eso cada turno se lanza como un proceso aparte:
+
+```
+opencode run --agent gizmo --format json [--session <id>] "<mensaje>"
+```
+
+`gizmoManager.js` lee la salida **JSONL** (un objeto JSON por línea), captura el
+`sessionID` la primera vez que aparece y toma el texto del turno desde
+`part.text`; el resto de los tipos se ignora y las líneas que no parsean se
+reenvían como log.
+
+**Protocolo de marcadores (relay por Vega).** Como no hay interfaz interactiva,
+Gizmo cierra cada turno con uno de estos bloques de texto:
+
+- `[[VEGA_QUESTION]] ... [[/VEGA_QUESTION]]` → necesita una decisión. El bridge
+  deja el worker en `awaiting` y el panel muestra la pregunta con un campo para
+  responder. Al responder, el bridge relanza el turno con **la misma sesión**
+  (`--session <id>`) y la respuesta del usuario.
+- `[[VEGA_DONE]] ... [[/VEGA_DONE]]` → terminó el módulo. El bridge deja el
+  worker en `done` y el panel muestra el resumen.
+
+Así se conserva la regla de "preguntar antes de hacer": el relay (pregunta →
+respuesta → misma sesión) mantiene viva la conversación aunque cada turno sea un
+proceso distinto.
+
+Gizmo mantiene **todas** sus reglas al trabajar así: respeta el `AGENTS.md` de
+cada módulo, prioriza las tareas `FAILED_TESTING`, pide permiso antes de tocar
+archivos sensibles, sube la versión del `package.json` cuando corresponde,
+trabaja **una tarea a la vez** y **nunca** hace commit ni push. Vega tampoco
+commitea.
 
 ### Continuidad de la conversación (T13)
 
@@ -269,13 +388,24 @@ tomó por ser simple y robusta. El objetivo `__main__` funciona igual.
 La **Consola principal** (`frontend/src/components/MainConsole.vue`) es una
 consola a nivel de workspace, **anclada al pie de la ventana y plegable**.
 Plegada muestra una barra de composición compacta; desplegada revela el panel
-de conversación del orquestador por encima. Desde ahí se escribe (o pega) una
-instrucción y se elige un **objetivo**:
+de conversación por encima. El panel muestra la **conversación/estado del
+objetivo seleccionado** (ya no está fijo al orquestador). Desde ahí se escribe
+(o pega) una instrucción y se elige un **objetivo**:
 
 - **Orquestador (gentle-ai)** — valor `__main__`. Es un objetivo *virtual*: corre
   `opencode run` en el `cwd` del workspace con el agente `gentle-orchestrator`,
   NO ocupa un lugar de concurrencia y NO necesita `process:start`. Su salida
   llega con `projectId: '__main__'` y se muestra en el panel del orquestador.
+- **Gizmo (asistente)** — valor `__gizmo__`. Es un *chat interactivo* con el
+  agente `gizmo` (por ejemplo: consultar tareas pendientes, listar módulos o
+  preguntar sobre cuál trabajar). Funciona como una conversación real: cada
+  mensaje es **un turno** `opencode run --agent gizmo` headless y el siguiente
+  mensaje **continúa la misma sesión** con `--session <id>`. En el **primer**
+  turno el bridge antepone una línea que aclara que no hay interfaz interactiva
+  y que la herramienta `question` no está disponible, para que Gizmo pregunte
+  en texto. Su salida llega con `projectId: '__gizmo__'` y stream `gizmo`. Como
+  `__main__`, es virtual: no ocupa concurrencia ni necesita `process:start`. Los
+  adjuntos **todavía no están soportados** en esta ruta de chat.
 - **Un módulo** — corre en la carpeta del módulo con el agente
   `gentle-ai-worker` y su salida se ve en la consola de ese módulo.
 
@@ -298,6 +428,9 @@ ejecución.
    `VEGA_PROJECT_AGENT` para proyectos reales.
 3. El valor por defecto: `gentle-orchestrator` para `__main__`,
    `gentle-ai-worker` para proyectos.
+
+El objetivo `__gizmo__` **no** pasa por `processManager.runPrompt`: el chat lo
+atiende `gizmoManager.chat`, que fija siempre el agente `gizmo`.
 
 El `cwd` de la consola principal es la **raíz del workspace** (por defecto, la
 última ruta base escaneada); para un proyecto, es la ruta de ese proyecto.
@@ -334,6 +467,11 @@ viven las apps servidas por nginx.
   usar `shell: true`. La solución está en `bridge/src/spawnCommand.js`, que arma
   una única línea de comando bien entrecomillada y la ejecuta con
   `cmd.exe /d /s /c`. Verificalo con `npm run check:quoting`.
+- **Saltos de línea en Windows**: `cmd.exe /c` corta el comando en el primer
+  salto de línea, así que un argumento multilínea (por ejemplo un prompt pegado
+  en la consola) llegaba truncado. `spawnCommand.js` **normaliza los saltos de
+  línea del argumento a espacios** (`normalizeWindowsArg`) antes de armar la
+  línea de comando. Esto también arregla los turnos de chat de Gizmo.
 - **No se ve la respuesta de OpenCode**: revisá la consola del módulo. Si
   aparece `[spawn error]`, probablemente `opencode` no está en el PATH.
 

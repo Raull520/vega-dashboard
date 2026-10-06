@@ -66,6 +66,18 @@ export function quoteWindowsArg(arg) {
 }
 
 /**
+ * En Windows el proceso se ejecuta con `cmd.exe /c`, que CORTA el comando en el
+ * primer salto de línea. Reemplazamos los saltos por espacios para que el
+ * argumento llegue completo (mejor eso que quedar truncado).
+ *
+ * @param {unknown} arg
+ * @returns {string}
+ */
+function normalizeWindowsArg(arg) {
+  return String(arg).replace(/[\r\n]+/g, ' ');
+}
+
+/**
  * Une el comando y sus argumentos en una única línea de comando, con cada
  * parte correctamente entrecomillada para Windows.
  *
@@ -74,7 +86,9 @@ export function quoteWindowsArg(arg) {
  * @returns {string}
  */
 export function buildWindowsCommandLine(command, args = []) {
-  return [command, ...args].map(quoteWindowsArg).join(' ');
+  return [command, ...args]
+    .map((arg) => quoteWindowsArg(normalizeWindowsArg(arg)))
+    .join(' ');
 }
 
 /**

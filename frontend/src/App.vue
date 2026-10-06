@@ -14,13 +14,14 @@
  * su consola y su barra de comando. No hay vista previa con iframe ni
  * activación manual: la activación es automática.
  */
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useBridge } from './composables/useBridge.js';
 import ControlBar from './components/ControlBar.vue';
 import ModuleSidebar from './components/ModuleSidebar.vue';
 import ModulePicker from './components/ModulePicker.vue';
 import CameraGrid from './components/CameraGrid.vue';
 import MainConsole from './components/MainConsole.vue';
+import GizmoAssistant from './components/GizmoAssistant.vue';
 
 // Claves de localStorage PROPIAS de Vega para la lista de módulos cargados y
 // el módulo resaltado.
@@ -34,12 +35,16 @@ const {
   logs,
   connected,
   lastError,
-  mainLogs,
-  mainStatus,
+  gizmoModules,
   scan,
+  fetchGizmoTasks,
   promptAgent,
   sendPrompt,
-  clearLogs
+  sendGizmoChat,
+  clearLogs,
+  startGizmoWork,
+  answerGizmo,
+  stopGizmo
 } = useBridge();
 
 /** Lee del localStorage la lista de módulos cargados (best-effort). */
@@ -169,12 +174,106 @@ function handleClearLogs(id) {
 }
 
 /**
- * Envía una instrucción desde la consola principal. La activación es
- * automática en el bridge, así que acá sólo reenviamos el prompt.
+ * Envía una instrucción desde la consola principal. La activación de un módulo
+ * es automática en el bridge (al recibir el prompt), así que acá sólo reenviamos.
  */
 function handleMainSend({ projectId, cwd, message, attachments }) {
+  // El asistente Gizmo usa su propio canal de chat (sesión continua). No arranca
+  // ninguna cámara y, por ahora, no acepta adjuntos.
+  if (projectId === '__gizmo__') {
+    sendGizmoChat({ targetId: '__gizmo__', cwd, name: 'Gizmo', message });
+    return;
+  }
+  // El orquestador (`__main__`) y los módulos reales van por `agent:prompt`.
   sendPrompt({ projectId, cwd, message, attachments });
 }
+
+/**
+ * Replica exacta de `slugifyPath` del bridge (scanner.js). La necesitamos para
+ * poder sintetizar el id de un módulo que todavía no fue escaneado, de modo que
+ * el id coincida con el que generaría el bridge para la misma ruta.
+ */
+function slugifyPath(absolutePath) {
+  return absolutePath
+    .replace(/[\\/]+/g, '-')
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .toLowerCase();
+}
+
+/**
+ * Convierte el NOMBRE de un módulo de tarea (ej. `MOVILNET-SELLER`) en un
+ * objetivo de trabajo. Prefiere un proyecto ya escaneado; si no lo encuentra,
+ * sintetiza uno apuntando a `C:\projects\<nombre>` con el mismo id que
+ * produciría el bridge.
+ */
+function resolveGizmoTarget(name) {
+  const found = projects.value.find(
+    (project) => project.name.toLowerCase() === name.toLowerCase()
+  );
+  if (found) {
+    return { ...found };
+  }
+  const path = 'C:\\projects\\' + name;
+  return {
+    id: slugifyPath(path),
+    name,
+    path,
+    kind: 'unknown',
+    hasPackageJson: false,
+    hasGit: false
+  };
+}
+
+/**
+ * Pone a trabajar a Gizmo sobre los módulos elegidos. Agrega a la grilla los
+ * módulos que falten (para ver su consola) y luego arranca los workers.
+ */
+function handleGizmoWork(names) {
+  const targets = [];
+  const missing = [];
+  for (const name of names || []) {
+    const target = resolveGizmoTarget(name);
+    targets.push({ projectId: target.id, cwd: target.path, name: target.name });
+    if (!loadedModules.value.some((module) => module.id === target.id)) {
+      missing.push(target);
+    }
+  }
+  if (missing.length > 0) {
+    loadedModules.value = [...loadedModules.value, ...missing];
+  }
+  startGizmoWork(targets);
+}
+
+/** Reenvía la respuesta a una pregunta pendiente de un worker de Gizmo. */
+function handleGizmoAnswer({ projectId, answer }) {
+  answerGizmo(projectId, answer);
+}
+
+/** Detiene el worker de Gizmo de un módulo. */
+function handleGizmoStop(projectId) {
+  stopGizmo(projectId);
+}
+
+// Une el estado de cada worker (`gizmoModules`) con su nombre de módulo cargado
+// para que la interfaz de trabajo pueda mostrar filas legibles. Se excluyen los
+// objetivos virtuales (p. ej. `__gizmo__`), que no son módulos reales.
+const gizmoWorkItems = computed(() =>
+  Object.values(gizmoModules)
+    .filter((entry) => loadedModules.value.some((module) => module.id === entry.projectId))
+    .map((entry) => {
+      const module = loadedModules.value.find((m) => m.id === entry.projectId);
+      return {
+        projectId: entry.projectId,
+        name: module?.name || entry.name || entry.projectId,
+        state: entry.state,
+        question: entry.question,
+        summary: entry.summary,
+        error: entry.error
+      };
+    })
+);
 </script>
 
 <template>
@@ -228,8 +327,8 @@ function handleMainSend({ projectId, cwd, message, attachments }) {
     <MainConsole
       :projects="loadedModules"
       :workspace-root="workspaceRoot"
-      :main-logs="mainLogs"
-      :main-status="mainStatus"
+      :logs="logs"
+      :statuses="statuses"
       :connected="connected"
       @send="handleMainSend"
       @clear-logs="handleClearLogs"
@@ -242,6 +341,18 @@ function handleMainSend({ projectId, cwd, message, attachments }) {
       :open="pickerOpen"
       @confirm="handlePickerConfirm"
       @close="pickerOpen = false"
+    />
+
+    <!-- Asistente flotante de Gizmo (tareas pendientes y trabajo por módulo).
+         Va al final para quedar por encima del resto de la interfaz. -->
+    <GizmoAssistant
+      :fetch-tasks="fetchGizmoTasks"
+      :gizmo-modules="gizmoModules"
+      :work-items="gizmoWorkItems"
+      :connected="connected"
+      @work="handleGizmoWork"
+      @answer="handleGizmoAnswer"
+      @stop="handleGizmoStop"
     />
   </div>
 </template>
