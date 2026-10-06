@@ -44,7 +44,7 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus']);
+const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove']);
 
 // Columnas balanceadas según la cantidad de módulos: 1->1, 2->2, 3->2, 4->2,
 // 5->3, 6->3, 9->3. Así 4 módulos forman una cruz 2x2 equilibrada.
@@ -86,6 +86,8 @@ watch(
         @clear-logs="emit('clear-logs', $event)"
         @focus="emit('focus', $event)"
         @unfocus="emit('unfocus')"
+        @answer="emit('answer', $event)"
+        @remove="emit('remove', $event)"
       />
     </div>
 
@@ -119,6 +121,8 @@ watch(
           @clear-logs="emit('clear-logs', $event)"
           @focus="emit('focus', $event)"
           @unfocus="emit('unfocus')"
+          @answer="emit('answer', $event)"
+          @remove="emit('remove', $event)"
         />
       </div>
     </div>

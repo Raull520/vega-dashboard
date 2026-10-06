@@ -24,7 +24,8 @@
  *  - 'log'    { projectId, stream, line, ts }
  */
 import { EventEmitter } from 'node:events';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnCommand } from './spawnCommand.js';
 import { scanProjects, slugifyPath } from './scanner.js';
@@ -33,6 +34,177 @@ import { writeAttachments, cleanupFiles } from './attachments.js';
 
 // Comando base de OpenCode. Se puede sobreescribir con la variable OPENCODE_BIN.
 const OPENCODE_BIN = process.env.OPENCODE_BIN || 'opencode';
+
+// ---------------------------------------------------------------------------
+// Modelo y variante efectivos del agente Gizmo (solo lectura, nunca tokens).
+//
+// Por qué acá y no en la salida del proceso: verificado que el JSONL de
+// `opencode run --format json` solo emite eventos `step_start`, `text` y
+// `step_finish`; su `part` NO trae `modelID`/`providerID`/`model`. Como el
+// modelo no viaja por el stream, lo resolvemos estáticamente desde la
+// configuración de opencode y lo adjuntamos a cada evento `module`.
+//
+// Precedencia (env > agente > frontmatter > config global > agente por defecto):
+//   1. Variables `VEGA_GIZMO_MODEL` / `VEGA_GIZMO_VARIANT`.
+//   2. `agent.<VEGA_GIZMO_AGENT= gizmo>.model` / `.variant` en opencode.json.
+//   3. Frontmatter de `~/.config/opencode/agent/gizmo.md`.
+//   4. `model` / `variant` de nivel superior del config.
+//   5. `model` del `default_agent` (para el modelo) y `default` (variante).
+// La variante cae a `default` cuando hay modelo pero ninguna la fija, que es lo
+// que usa opencode para un agente sin variante configurada.
+// ---------------------------------------------------------------------------
+
+// Caché en memoria: el config no cambia en caliente durante la vida del bridge.
+let gizmoModelCache = null;
+
+/**
+ * Quita comentarios `//` y `/* *\/` y comas finales de un JSONC sin romper los
+ * strings (por ejemplo URLs que contienen `//`). Parser tolerante y mínimo.
+ */
+function stripJsonComments(text) {
+  let out = '';
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        out += ch;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inString) {
+      out += ch;
+      if (ch === '\\') {
+        out += next ?? '';
+        i++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+/** Lee y parsea un archivo JSON/JSONC. Devuelve `null` si no existe o falla. */
+function readJsonConfigSync(filePath) {
+  try {
+    return JSON.parse(stripJsonComments(readFileSync(filePath, 'utf8')));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extrae `model` y `variant` del frontmatter YAML de un archivo de agente.
+ * Devuelve un objeto vacío si no hay frontmatter o los campos.
+ */
+function readAgentFrontmatterSync(filePath) {
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    const frontmatter = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (!frontmatter) {
+      return {};
+    }
+    const model = frontmatter[1].match(/^\s*model:\s*["']?([^"'\r\n]+?)["']?\s*$/m);
+    const variant = frontmatter[1].match(/^\s*variant:\s*["']?([^"'\r\n]+?)["']?\s*$/m);
+    return {
+      model: model ? model[1].trim() : undefined,
+      variant: variant ? variant[1].trim() : undefined
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Devuelve el primer string no vacío de la lista (o `''`). */
+function firstString(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Resuelve (y cachea) el modelo y la variante que usará el agente Gizmo. Solo
+ * lee configuración local; nunca registra ni devuelve tokens ni credenciales.
+ */
+function getGizmoModel() {
+  if (gizmoModelCache) {
+    return gizmoModelCache;
+  }
+  const configDir = path.join(os.homedir(), '.config', 'opencode');
+  const configs = [
+    readJsonConfigSync(path.join(configDir, 'opencode.json')),
+    readJsonConfigSync(path.join(configDir, 'opencode.jsonc'))
+  ].filter(Boolean);
+
+  const agentName = process.env.VEGA_GIZMO_AGENT || 'gizmo';
+  const findAgent = (name) => {
+    if (!name) {
+      return {};
+    }
+    for (const config of configs) {
+      const agent = config?.agent?.[name];
+      if (agent) {
+        return agent;
+      }
+    }
+    return {};
+  };
+
+  const agentCfg = findAgent(agentName);
+  const frontmatter = readAgentFrontmatterSync(path.join(configDir, 'agent', `${agentName}.md`));
+  const defaultAgentName = firstString(...configs.map((config) => config.default_agent));
+  const defaultAgentCfg = findAgent(defaultAgentName);
+
+  const model = firstString(
+    process.env.VEGA_GIZMO_MODEL,
+    agentCfg.model,
+    frontmatter.model,
+    ...configs.map((config) => config.model),
+    defaultAgentCfg.model
+  );
+  const variant = firstString(
+    process.env.VEGA_GIZMO_VARIANT,
+    agentCfg.variant,
+    frontmatter.variant,
+    ...configs.map((config) => config.variant),
+    model ? 'default' : ''
+  );
+
+  gizmoModelCache = { model, variant };
+  return gizmoModelCache;
+}
 
 /** Estados posibles de un worker de Gizmo. */
 export const GIZMO_STATE = Object.freeze({
@@ -167,6 +339,7 @@ export class GizmoManager extends EventEmitter {
         continue;
       }
 
+      const modelInfo = getGizmoModel();
       const worker = {
         projectId,
         cwd,
@@ -180,10 +353,13 @@ export class GizmoManager extends EventEmitter {
         error: null,
         tokens: 0,
         cost: 0,
+        // Modelo/variante del agente Gizmo, resueltos del config de opencode.
+        model: modelInfo.model,
+        variant: modelInfo.variant,
         run: null
       };
       this.workers.set(projectId, worker);
-      this.emit('module', { projectId, state: worker.status });
+      this.emit('module', this.#modulePayload(worker));
 
       // Primer turno: instrucción inicial, sin sesión previa. Le pasamos las
       // tareas ya consultadas de ese módulo para que no las vuelva a buscar.
@@ -239,6 +415,7 @@ export class GizmoManager extends EventEmitter {
 
     let worker = this.workers.get(targetId);
     if (!worker) {
+      const modelInfo = getGizmoModel();
       worker = {
         projectId: targetId,
         cwd,
@@ -253,10 +430,13 @@ export class GizmoManager extends EventEmitter {
         error: null,
         tokens: 0,
         cost: 0,
+        // Modelo/variante del agente Gizmo, resueltos del config de opencode.
+        model: modelInfo.model,
+        variant: modelInfo.variant,
         run: null
       };
       this.workers.set(targetId, worker);
-      this.emit('module', { projectId: targetId, state: worker.status });
+      this.emit('module', this.#modulePayload(worker));
     } else {
       worker.cwd = cwd;
       worker.name = name || worker.name;
@@ -320,7 +500,7 @@ export class GizmoManager extends EventEmitter {
     worker.status = GIZMO_STATE.DONE;
     worker.question = null;
     worker.run = null;
-    this.emit('module', { projectId, state: worker.status });
+    this.emit('module', this.#modulePayload(worker));
     return { ok: true };
   }
 
@@ -347,6 +527,8 @@ export class GizmoManager extends EventEmitter {
       question: worker.question || undefined,
       summary: worker.summary || undefined,
       error: worker.error || undefined,
+      model: worker.model || undefined,
+      variant: worker.variant || undefined,
       usage: this.#usageOf(worker)
     };
   }
@@ -530,6 +712,21 @@ export class GizmoManager extends EventEmitter {
   }
 
   /**
+   * Payload base de un evento `module`, con el modelo y la variante del agente
+   * Gizmo para que la cámara muestre qué motor usa esa consola. Los campos
+   * vacíos se omiten (el frontend oculta el dato si no lo conoce).
+   */
+  #modulePayload(worker, extra = {}) {
+    return {
+      projectId: worker.projectId,
+      state: worker.status,
+      model: worker.model || undefined,
+      variant: worker.variant || undefined,
+      ...extra
+    };
+  }
+
+  /**
    * Resuelve y arranca los workers pedidos por Gizmo desde el chat. Avisa por
    * el chat cuando un nombre no matchea ninguna carpeta.
    */
@@ -567,11 +764,7 @@ export class GizmoManager extends EventEmitter {
     worker.status = GIZMO_STATE.WORKING;
     worker.question = null;
     worker.error = null;
-    this.emit('module', {
-      projectId: worker.projectId,
-      state: worker.status,
-      sessionId: worker.sessionId || undefined
-    });
+    this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId || undefined }));
 
     // Armamos los argumentos:
     // run --agent gizmo --format json [--session <id>] [--file <p>...] "<mensaje>"
@@ -591,11 +784,7 @@ export class GizmoManager extends EventEmitter {
       worker.run = null;
       worker.status = GIZMO_STATE.ERROR;
       worker.error = err.message;
-      this.emit('module', {
-        projectId: worker.projectId,
-        state: worker.status,
-        error: worker.error
-      });
+      this.emit('module', this.#modulePayload(worker, { error: worker.error }));
       cleanupFiles(files);
       return;
     }
@@ -612,11 +801,7 @@ export class GizmoManager extends EventEmitter {
       worker.run = null;
       worker.status = GIZMO_STATE.ERROR;
       worker.error = err.message;
-      this.emit('module', {
-        projectId: worker.projectId,
-        state: worker.status,
-        error: worker.error
-      });
+      this.emit('module', this.#modulePayload(worker, { error: worker.error }));
       cleanupFiles(run.tempFiles || []);
     });
 
@@ -726,11 +911,7 @@ export class GizmoManager extends EventEmitter {
     if (Number.isFinite(cost)) {
       worker.cost = (Number(worker.cost) || 0) + cost;
     }
-    this.emit('module', {
-      projectId: worker.projectId,
-      state: worker.status,
-      usage: this.#usageOf(worker)
-    });
+    this.emit('module', this.#modulePayload(worker, { usage: this.#usageOf(worker) }));
   }
 
   /** Arma el objeto de uso (`tokens`, `cost`, `percent`) del worker. */
@@ -806,7 +987,7 @@ export class GizmoManager extends EventEmitter {
     if (run.stopping) {
       worker.status = GIZMO_STATE.DONE;
       worker.question = null;
-      this.emit('module', { projectId: worker.projectId, state: worker.status });
+      this.emit('module', this.#modulePayload(worker));
       return;
     }
 
@@ -817,12 +998,10 @@ export class GizmoManager extends EventEmitter {
     if (question !== null) {
       worker.status = GIZMO_STATE.AWAITING;
       worker.question = question.trim();
-      this.emit('module', {
-        projectId: worker.projectId,
-        state: worker.status,
+      this.emit('module', this.#modulePayload(worker, {
         sessionId: worker.sessionId || undefined,
         question: worker.question
-      });
+      }));
       return;
     }
 
@@ -831,23 +1010,17 @@ export class GizmoManager extends EventEmitter {
     if (work !== null && worker.kind === 'chat') {
       await this.#handleWorkRequest(worker, work);
       worker.status = GIZMO_STATE.DONE;
-      this.emit('module', {
-        projectId: worker.projectId,
-        state: worker.status,
-        sessionId: worker.sessionId || undefined
-      });
+      this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId || undefined }));
       return;
     }
 
     if (summary !== null) {
       worker.status = GIZMO_STATE.DONE;
       worker.summary = summary.trim();
-      this.emit('module', {
-        projectId: worker.projectId,
-        state: worker.status,
+      this.emit('module', this.#modulePayload(worker, {
         sessionId: worker.sessionId || undefined,
         summary: worker.summary
-      });
+      }));
       return;
     }
 
@@ -859,12 +1032,10 @@ export class GizmoManager extends EventEmitter {
     } else {
       worker.status = GIZMO_STATE.DONE;
     }
-    this.emit('module', {
-      projectId: worker.projectId,
-      state: worker.status,
+    this.emit('module', this.#modulePayload(worker, {
       sessionId: worker.sessionId || undefined,
       error: worker.error || undefined
-    });
+    }));
   }
 
   /**

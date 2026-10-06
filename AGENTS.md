@@ -59,7 +59,7 @@ vega-dashboard/
 │        ├─ CommandInput.vue    # Campo para escribir una instrucción
 │        ├─ StatusBadge.vue     # Etiqueta de estado del módulo
 │        ├─ GizmoAssistant.vue  # Botón flotante que abre el panel de chat de Gizmo
-│        ├─ GizmoTaskPicker.vue # Chips de módulos con tareas (opciones por defecto)
+│        ├─ GizmoTaskPicker.vue # Tareas por entorno (tabla): selección de módulos + "Trabajar"
 │        └─ ChatConversation.vue # Conversación estilo WhatsApp de la consola de Gizmo
 ├─ package.json                 # Scripts raíz (install, dev, build, check)
 ├─ README.md                    # Guía rápida de instalación y uso
@@ -246,11 +246,55 @@ Además del WebSocket, el bridge expone rutas HTTP por `fetch`.
 | GET    | `/api/health`      | —                         | `{ ok: true }`                                                                   |
 | POST   | `/api/scan`        | `{ basePath: "<dir>" }`   | `{ basePath, projects: [...] }`                                                  |
 | GET    | `/api/gizmo/tasks` | —                         | `{ ok, generatedAt, total, failedTesting, environments: [...] }` (ver detalle)   |
+| GET    | `/api/commands`    | —                         | `{ ok: true, commands: [ { name, description } ] }`                              |
+
+`GET /api/commands` lista los **slash-commands** disponibles (ver la sección
+*Slash-commands*). El `name` es el archivo de comando sin `.md` y la
+`description` sale del frontmatter del archivo. Nunca expone rutas, tokens ni
+URLs de tareas.
 
 `GET /api/gizmo/tasks` devuelve el resumen de tareas pendientes de Acme. Cada
-entorno tiene la forma `{ name, ok, count, failedTesting, modules: [ { name, count, failedTesting, nextDate } ] }`; un
-entorno que falla devuelve `{ name, ok: false, error }` y no impide que el otro
-responda. `generatedAt` es la marca de tiempo (milisegundos) del cálculo.
+entorno tiene la forma `{ name, ok, count, failedTesting, modules: [...] }`; cada
+módulo es `{ name, count, failedTesting, nextDate, tasks: [ { id, status, description, email, date } ] }`,
+donde `tasks` es la lista de tareas de ese módulo: `id` (número/identificador),
+`status`, `description`, `email` (correo de quien la creó) y `date` (fecha
+estimada de resolución, si la hay). Un entorno que falla devuelve
+`{ name, ok: false, error }` y no impide que el otro responda. `generatedAt` es la
+marca de tiempo (milisegundos) del cálculo.
+
+### Slash-commands (`/comando`)
+
+Los comandos son los archivos Markdown de `~/.config/opencode/commands/` (la
+carpeta se puede cambiar con la variable `VEGA_COMMANDS_DIR`): el **nombre** es el
+archivo sin `.md` y la **descripción** sale del frontmatter (`description:`). El
+bridge los lista en `GET /api/commands` (solo nombre y descripción; nunca rutas,
+tokens ni URLs).
+
+El compositor del **Chat Principal** (cuando el objetivo NO es Gizmo) y el de las
+**cámaras** muestran una **paleta** al escribir `/`: lista los comandos filtrados
+por el prefijo, con flechas para navegar, Enter/Tab para elegir y Esc para cerrar.
+Elegir uno inserta `/nombre ` y deja el cursor listo para los argumentos. La
+lógica es compartida (`CommandPalette.vue` + `useCommandPalette`), así no se
+duplica entre ambos compositores.
+
+Cuando un mensaje que llega por `agent:prompt` empieza con un comando conocido,
+`processManager.runPrompt` lo ejecuta como comando de OpenCode en vez de mandarlo
+como texto:
+
+```
+opencode run --agent <agente> --thinking --print-logs --command <nombre> <args>
+```
+
+El resto del texto viaja como argumentos del comando (`$ARGUMENTS`). Si el mensaje
+empieza con `/` pero el comando no existe, el bridge emite una línea `system`
+clara y **no lanza** ningún proceso.
+
+**Excepciones**: el chat de Gizmo (`__gizmo__`) **no** muestra la paleta (es
+conversación simple) y las sesiones de Gizmo de los módulos pasan por
+`gizmo:chat`, no por `processManager.runPrompt`. Por eso el enrutado `--command`
+aplica al camino `agent:prompt` (por ejemplo el Orquestador `__main__`); un
+`/comando` escrito en una cámara todavía se envía como chat a la sesión de Gizmo
+de ese módulo.
 
 ### Contrato de WebSocket
 
@@ -330,19 +374,22 @@ las variables de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` si están
 definidas; si no, **parsea en runtime** el archivo del agente de opencode (ruta
 en la variable `GIZMO_AGENT_FILE`, por defecto
 `~/.config/opencode/agent/gizmo.md`) para extraer las dos URLs de tareas y los
-valores `token DEMO:` / `token APP:`. Los tokens, las URLs y los correos
-personales **nunca se commitean y nunca llegan al navegador**: el bridge consulta
-las APIs y envía al frontend solo el resumen agregado. Si a un entorno le falta
-configuración, ese entorno se reporta con `ok: false` y un `error`, y el otro
-entorno sigue funcionando.
+valores `token DEMO:` / `token APP:`. Los **tokens** y las **URLs de tareas**
+nunca se commitean y **nunca llegan al navegador**: el bridge consulta las APIs y
+envía al frontend solo el resumen agregado. El **correo de quien creó cada tarea**
+sí se muestra en el panel Módulos del navegador, porque forma parte de ese
+resumen. Si a un entorno le falta configuración, ese entorno se reporta con
+`ok: false` y un `error`, y el otro entorno sigue funcionando.
 
 ### Trabajar tareas (Gizmo en paralelo, elegido desde el chat)
 
-La elección de módulos vive en el **chat de Gizmo**. Al abrir la consola, el
-frontend muestra **por defecto** los módulos con tareas pendientes como **chips
-seleccionables** (`GizmoTaskPicker.vue`, con su cantidad y una marca roja si hay
-`FAILED_TESTING`). El usuario elige uno o varios y presiona *Trabajar (N)*; el
-frontend manda `gizmo:work { names, cwd }` y el bridge hace el resto.
+La elección de módulos vive en el panel **Módulos**. Al abrirlo, el frontend
+muestra las tareas pendientes **separadas por entorno** (DEMO y APP): un mismo
+nombre de módulo aparece una vez bajo cada entorno donde tenga tareas. Por módulo
+se lista una **tabla compacta** con `#id`, el estado (`PENDING` / `FAILED_TESTING`),
+el correo de quien la creó y la fecha. El usuario **selecciona módulos** en las
+secciones y presiona *Trabajar (N)*; el frontend manda `gizmo:work { names, cwd }`
+con los nombres elegidos (deduplicados entre entornos) y el bridge hace el resto.
 
 - El bridge **resuelve cada nombre contra las carpetas reales** que hay bajo la
   ruta base (match normalizado: `MOVILNET-SELLER` matchea `movilnet-seller`). Si

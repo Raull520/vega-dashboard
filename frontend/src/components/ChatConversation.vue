@@ -5,17 +5,23 @@
  * Responsabilidad: mostrar una conversación estilo WhatsApp en una superficie
  * CLARA (no la terminal oscura). Cada mensaje se estiliza según su `stream`:
  *  - `user`   → burbuja a la derecha (lo que escribió el usuario).
- *  - `gizmo`  → burbuja a la izquierda (el texto de Gizmo).
+ *  - `gizmo`  → burbuja a la izquierda (el texto de Gizmo, con formato suave).
  *  - `system` → línea centrada y atenuada (mensajes de ciclo de vida).
  *  - `debug`/`stdout`/`stderr` → detalle atenuado, visible solo con `showDebug`.
  *
  * Los mensajes consecutivos del mismo stream se funden en una sola burbuja
- * (unidas con saltos de línea) para no fragmentar la lectura. El primer
- * timestamp del grupo se muestra como etiqueta de hora.
+ * (unidas con saltos de línea) para no fragmentar la lectura. Las líneas de
+ * detalle idénticas y consecutivas se colapsan con un sufijo `×N`. A TODOS los
+ * textos se les quitan los códigos de escape ANSI.
+ *
+ * Si hay una pregunta pendiente (`question`) o la última respuesta de Gizmo
+ * termina en una lista numerada, esas opciones se muestran como botones y al
+ * hacer click se emite `answer`.
  *
  * Auto-scroll al fondo cuando cambia la cantidad de mensajes.
  */
 import { computed, nextTick, ref, watch } from 'vue';
+import { extractNumberedOptions, formatMessageHtml, stripAnsi } from '../utils/messageFormat.js';
 
 const props = defineProps({
   // Lista de entradas `{ stream, line, ts }` del objetivo actual.
@@ -33,8 +39,16 @@ const props = defineProps({
   fill: {
     type: Boolean,
     default: false
+  },
+  // Pregunta pendiente del worker (si está esperando una decisión). Si trae
+  // una lista numerada, sus ítems se muestran como botones.
+  question: {
+    type: String,
+    default: ''
   }
 });
+
+const emit = defineEmits(['answer']);
 
 // Contenedor scrolleable para el auto-scroll.
 const scroller = ref(null);
@@ -42,10 +56,25 @@ const scroller = ref(null);
 // Streams que son "detalle" y solo se ven con `showDebug`.
 const DETAIL_STREAMS = ['debug', 'stdout', 'stderr'];
 
+/** Colapsa líneas idénticas y consecutivas en `{ text, count }`. */
+function collapseLines(lines) {
+  const entries = [];
+  for (const line of lines) {
+    const last = entries[entries.length - 1];
+    if (last && last.text === line) {
+      last.count += 1;
+    } else {
+      entries.push({ text: line, count: 1 });
+    }
+  }
+  return entries;
+}
+
 /**
- * Agrupa los mensajes consecutivos del mismo stream en un solo bloque.
- * Los streams de detalle se omiten salvo que `showDebug` esté activo.
- * Devuelve `[{ stream, lines: [...], ts }]`.
+ * Agrupa los mensajes consecutivos del mismo stream en un solo bloque y quita
+ * el ANSI de cada línea. Los streams de detalle se omiten salvo que `showDebug`
+ * esté activo y se colapsan sus líneas repetidas. Devuelve
+ * `[{ stream, lines, entries?, ts }]`.
  */
 const groups = computed(() => {
   const result = [];
@@ -54,15 +83,44 @@ const groups = computed(() => {
     if (DETAIL_STREAMS.includes(stream) && !props.showDebug) {
       continue;
     }
+    const line = stripAnsi(message.line);
     const last = result[result.length - 1];
     if (last && last.stream === stream) {
-      last.lines.push(message.line);
+      last.lines.push(line);
     } else {
-      result.push({ stream, lines: [message.line], ts: message.ts });
+      result.push({ stream, lines: [line], ts: message.ts });
     }
   }
-  return result;
+  return result.map((group) =>
+    DETAIL_STREAMS.includes(group.stream)
+      ? { ...group, entries: collapseLines(group.lines) }
+      : group
+  );
 });
+
+// Opciones de la pregunta pendiente del worker (si trae una lista numerada).
+const questionOptions = computed(() => extractNumberedOptions(props.question));
+
+// Opciones del último mensaje de Gizmo (solo si TERMINA en lista numerada).
+const messageOptions = computed(() => {
+  for (let index = props.messages.length - 1; index >= 0; index -= 1) {
+    const message = props.messages[index];
+    if (message?.stream === 'gizmo') {
+      return extractNumberedOptions(message.line, { trailingOnly: true });
+    }
+  }
+  return [];
+});
+
+// Botones a mostrar: prioriza la pregunta pendiente; si no, la última respuesta.
+const actionOptions = computed(() =>
+  questionOptions.value.length >= 2 ? questionOptions.value : messageOptions.value
+);
+
+/** Envía la opción elegida como respuesta al padre. */
+function chooseOption(option) {
+  emit('answer', option);
+}
 
 /** Convierte el timestamp a una hora legible HH:MM. */
 function formatTime(ts) {
@@ -75,7 +133,7 @@ function formatTime(ts) {
 // Al llegar mensajes nuevos (o al mostrar/ocultar el detalle), bajamos el
 // scroll al final.
 watch(
-  () => [props.messages.length, props.showDebug],
+  () => [props.messages.length, props.showDebug, actionOptions.value.length],
   async () => {
     await nextTick();
     if (scroller.value) {
@@ -97,17 +155,20 @@ watch(
       <!-- Mensaje del usuario: burbuja a la derecha. -->
       <div v-if="group.stream === 'user'" class="mb-2 flex justify-end">
         <div class="max-w-[75%] rounded-2xl rounded-br-sm bg-navy px-3 py-1.5 text-white shadow-sm">
-          <p class="console-font whitespace-pre-wrap break-words text-xs">{{ group.lines.join('\n') }}</p>
+          <div
+            class="console-font break-words text-xs leading-relaxed [&_code]:bg-white/15 [&_code]:text-white [&_strong]:text-white"
+            v-html="formatMessageHtml(group.lines.join('\n'))"
+          ></div>
           <p class="mt-0.5 text-right text-[9px] text-white/60">{{ formatTime(group.ts) }}</p>
         </div>
       </div>
 
-      <!-- Texto de Gizmo: burbuja a la izquierda. -->
+      <!-- Texto de Gizmo: burbuja a la izquierda con formato suave. -->
       <div v-else-if="group.stream === 'gizmo'" class="mb-2 flex justify-start">
-        <div class="max-w-[75%] rounded-2xl rounded-bl-sm border border-sky/60 bg-white px-3 py-1.5 text-night shadow-sm">
-          <p class="console-font whitespace-pre-wrap break-words text-xs">{{ group.lines.join('\n') }}</p>
-          <p class="mt-0.5 text-left text-[9px] text-steel">{{ formatTime(group.ts) }}</p>
-        </div>
+        <div
+          class="max-w-[85%] rounded-2xl rounded-bl-sm border border-sky/60 bg-white px-3 py-1.5 text-xs leading-relaxed text-night shadow-sm"
+          v-html="formatMessageHtml(group.lines.join('\n'))"
+        ></div>
       </div>
 
       <!-- Mensaje de sistema: centrado, atenuado, sin burbuja. -->
@@ -118,14 +179,33 @@ watch(
         <span class="console-font whitespace-pre-wrap break-words">{{ group.lines.join('\n') }}</span>
       </p>
 
-      <!-- Detalle interno (solo con showDebug): línea atenuada. -->
-      <p
-        v-else
-        class="console-font mb-1 whitespace-pre-wrap break-words text-[11px]"
-        :class="group.stream === 'stderr' ? 'text-red-400/80' : 'text-sky/70'"
-      >
-        <span class="mr-2 text-sky/40">{{ formatTime(group.ts) }}</span>{{ group.lines.join('\n') }}
-      </p>
+      <!-- Detalle interno (solo con showDebug): líneas atenuadas y colapsadas. -->
+      <div v-else class="mb-1">
+        <div
+          v-for="(entry, entryIndex) in group.entries"
+          :key="entryIndex"
+          class="console-font break-words text-[11px]"
+          :class="group.stream === 'stderr' ? 'text-red-400/80' : 'text-sky/70'"
+        >
+          <span class="mr-2 text-sky/40">{{ entryIndex === 0 ? formatTime(group.ts) : '' }}</span>
+          <span class="whitespace-pre-wrap">{{ entry.text }}</span>
+          <span v-if="entry.count > 1" class="ml-1 text-sky/50">×{{ entry.count }}</span>
+        </div>
+      </div>
     </template>
+
+    <!-- Opciones accionables: responden la pregunta pendiente de un toque. -->
+    <div v-if="actionOptions.length >= 2" class="mt-2 flex flex-wrap gap-1.5 border-t border-sky/40 pt-2">
+      <button
+        v-for="(option, optionIndex) in actionOptions"
+        :key="optionIndex"
+        type="button"
+        class="rounded-full border border-steel/70 bg-white px-2.5 py-1 text-left text-[11px] text-navy transition hover:border-steel hover:bg-ice"
+        :title="option"
+        @click="chooseOption(option)"
+      >
+        <span class="console-font mr-1 text-steel">{{ optionIndex + 1 }}.</span>{{ option }}
+      </button>
+    </div>
   </div>
 </template>

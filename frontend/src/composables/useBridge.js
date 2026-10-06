@@ -31,13 +31,40 @@ function resolveHost() {
 }
 
 /**
+ * Base HTTP del bridge, deducida del host de la página. Está a nivel de módulo
+ * para poder ofrecer `fetchCommands()` sin abrir una conexión WebSocket (los
+ * compositores de las cámaras lo usan y no deben crear su propio socket).
+ */
+function resolveHttpBase() {
+  return `http://${resolveHost()}:${WS_PORT}`;
+}
+
+/**
+ * Consulta los slash-commands disponibles en el bridge (GET /api/commands).
+ * Devuelve `{ ok: true, commands: [{ name, description }] }` o, ante cualquier
+ * error, `{ ok: false, error }`. Nunca lanza.
+ */
+export async function fetchCommands() {
+  try {
+    const response = await fetch(`${resolveHttpBase()}/api/commands`);
+    const data = await response.json();
+    if (!response.ok || data?.ok === false) {
+      return { ok: false, error: data?.error || `Commands request failed (${response.status})` };
+    }
+    return { ok: true, commands: Array.isArray(data?.commands) ? data.commands : [] };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+/**
  * Composable que mantiene la conexión con el bridge y todo el estado del
  * centro de operaciones (proyectos, estados, logs, concurrencia).
  */
 export function useBridge() {
   const host = resolveHost();
   const wsUrl = `ws://${host}:${WS_PORT}/ws`;
-  const httpBase = `http://${host}:${WS_PORT}`;
+  const httpBase = resolveHttpBase();
 
   // Estado reactivo compartido con los componentes.
   const projects = ref([]);
@@ -384,6 +411,7 @@ export function useBridge() {
     gizmoTargets,
     scan,
     fetchGizmoTasks,
+    fetchCommands,
     start,
     stop,
     promptAgent,

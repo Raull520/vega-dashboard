@@ -26,6 +26,12 @@ const props = defineProps({
   collapsed: {
     type: Boolean,
     default: false
+  },
+  // Cuando es false se ocultan el riel y el botón de colapsar. Lo usa el panel
+  // Módulos, donde la barra lateral ya vive dentro de un panel y no se colapsa.
+  collapsible: {
+    type: Boolean,
+    default: true
   }
 });
 
@@ -54,7 +60,7 @@ function statusOf(module) {
 <template>
   <!-- Riel colapsado: sólo el botón para expandir y el contador. -->
   <aside
-    v-if="collapsed"
+    v-if="collapsed && collapsible"
     class="flex w-12 shrink-0 flex-col items-center gap-2 border-r border-sky/60 bg-white py-2.5"
   >
     <button
@@ -82,8 +88,9 @@ function statusOf(module) {
         </span>
       </div>
       <div class="flex items-center gap-1">
-        <!-- Colapsar la barra lateral a un riel angosto. -->
+        <!-- Colapsar la barra lateral a un riel angosto (sólo si es colapsable). -->
         <button
+          v-if="collapsible"
           type="button"
           class="rounded p-1 text-steel transition hover:bg-ice hover:text-navy"
           title="Ocultar módulos"

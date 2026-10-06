@@ -1,6 +1,6 @@
 {
   "name": "vega-dashboard",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Vega Dashboard — a local Operations Center with an Express/WebSocket bridge and a Vue 3 frontend.",
   "scripts": {

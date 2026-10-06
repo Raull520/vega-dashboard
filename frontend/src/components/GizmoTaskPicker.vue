@@ -2,10 +2,14 @@
 /**
  * GizmoTaskPicker.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: mostrar, DENTRO del chat de Gizmo, la lista de módulos con
- * tareas pendientes como CHIPS seleccionables. El usuario elige uno o varios
- * módulos y pide trabajar: el componente emite `work` con los nombres elegidos
- * y el padre (App) se encarga de mandarlos al bridge.
+ * Responsabilidad: mostrar, DENTRO del panel "Módulos", las tareas pendientes
+ * de Gizmo SEPARADAS POR ENTORNO (DEMO y APP). Un mismo nombre de módulo puede
+ * existir en ambos entornos y se muestra como una entrada distinta en cada uno.
+ *
+ * Por módulo se lista una tabla compacta de sus tareas con el número (#id), el
+ * estado, el correo de quien la creó y la fecha estimada. El usuario selecciona
+ * módulos y, con "Trabajar (N)", el componente emite `work` con los NOMBRES
+ * elegidos (deduplicados entre entornos); el padre (App) los manda al bridge.
  *
  * El componente NO conoce el bridge: recibe una función `fetchTasks` que le
  * devuelve el resumen de tareas (misma fuente que la insignia del botón de
@@ -46,41 +50,53 @@ const error = ref('');
 const selected = ref(new Set());
 
 /**
- * Aplana `environments` a una lista única de módulos: deduplica por nombre,
- * suma `count` y `failedTesting`, y acumula los entornos donde aparece. Solo
- * considera entornos `ok` con `modules`. Devuelve la lista ordenada por nombre.
+ * Entornos con tareas listos para mostrar. Solo incluimos entornos `ok` con
+ * módulos y normalizamos los números. No deduplicamos módulos entre entornos:
+ * el mismo nombre puede aparecer una vez bajo DEMO y otra vez bajo APP.
  */
-const pendingModules = computed(() => {
-  const byName = new Map();
-  const environments = Array.isArray(data.value?.environments) ? data.value.environments : [];
-  for (const env of environments) {
-    if (!env?.ok || !Array.isArray(env.modules)) {
-      continue;
-    }
-    for (const mod of env.modules) {
-      if (!mod?.name) {
-        continue;
-      }
-      const entry = byName.get(mod.name) || {
-        name: mod.name,
-        count: 0,
-        failedTesting: 0,
-        environments: []
-      };
-      entry.count += Number(mod.count) || 0;
-      entry.failedTesting += Number(mod.failedTesting) || 0;
-      if (env.name && !entry.environments.includes(env.name)) {
-        entry.environments.push(env.name);
-      }
-      byName.set(mod.name, entry);
-    }
-  }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+const environments = computed(() => {
+  const list = Array.isArray(data.value?.environments) ? data.value.environments : [];
+  return list
+    .filter((env) => env?.ok && Array.isArray(env.modules))
+    .map((env) => ({
+      name: env.name,
+      count: Number(env.count) || 0,
+      failedTesting: Number(env.failedTesting) || 0,
+      modules: env.modules
+        .filter((mod) => mod?.name)
+        .map((mod) => ({
+          name: mod.name,
+          count: Number(mod.count) || 0,
+          failedTesting: Number(mod.failedTesting) || 0,
+          nextDate: mod.nextDate || null,
+          tasks: Array.isArray(mod.tasks) ? mod.tasks : []
+        }))
+    }))
+    .filter((env) => env.modules.length > 0);
 });
 
-// Cantidad de módulos elegidos y si se puede pedir trabajo.
+// ¿Hay algún entorno con módulos para mostrar?
+const hasEnvironments = computed(() => environments.value.length > 0);
+
+// Cantidad de módulos elegidos (por nombre, sin duplicar entre entornos) y si
+// se puede pedir trabajo.
 const selectedCount = computed(() => selected.value.size);
 const canWork = computed(() => selectedCount.value > 0 && props.connected && !props.busy);
+
+/** Devuelve las clases del badge de estado: rojo SOLO para FAILED_TESTING. */
+function statusClass(status) {
+  return status === 'FAILED_TESTING'
+    ? 'border-red-300 bg-red-100 text-red-700'
+    : 'border-sky/60 bg-ice text-mid';
+}
+
+/** Recorta una fecha ISO a su parte de día; sin fecha muestra un guion. */
+function shortDate(value) {
+  if (typeof value !== 'string' || !value) {
+    return '—';
+  }
+  return value.slice(0, 10);
+}
 
 /** Consulta el resumen de tareas (al montar y al refrescar a mano). */
 async function refresh() {
@@ -102,7 +118,7 @@ async function refresh() {
   }
 }
 
-/** Alterna un módulo dentro/fuera de la selección. */
+/** Alterna un módulo dentro/fuera de la selección (clave: nombre). */
 function toggle(name) {
   const next = new Set(selected.value);
   if (next.has(name)) {
@@ -113,7 +129,7 @@ function toggle(name) {
   selected.value = next;
 }
 
-/** Emite los nombres elegidos y limpia la selección. */
+/** Emite los nombres elegidos (deduplicados) y limpia la selección. */
 function work() {
   if (!canWork.value) {
     return;
@@ -127,11 +143,17 @@ onMounted(refresh);
 
 <template>
   <section class="rounded-lg border border-sky/60 bg-mist p-2">
-    <!-- Cabecera: título + botón de refrescar. -->
+    <!-- Cabecera: título + punto de conexión + botón de refrescar. -->
     <div class="flex items-center justify-between gap-2">
       <span class="flex items-center gap-1.5 text-[11px] font-semibold text-night">
         <i class="fa-solid fa-list-check text-steel" aria-hidden="true"></i>
         Módulos con tareas
+        <span
+          class="h-1.5 w-1.5 rounded-full"
+          :class="connected ? 'bg-green-500' : 'bg-red-500'"
+          :title="connected ? 'Bridge conectado' : 'Bridge desconectado'"
+          aria-hidden="true"
+        ></span>
       </span>
       <button
         type="button"
@@ -158,41 +180,108 @@ onMounted(refresh);
     </p>
 
     <!-- Estado: sin módulos con tareas. -->
-    <p v-else-if="pendingModules.length === 0" class="mt-1.5 text-[11px] text-sky">
+    <p v-else-if="!hasEnvironments" class="mt-1.5 text-[11px] text-sky">
       No hay módulos con tareas pendientes.
     </p>
 
     <template v-else>
-      <!-- Chips seleccionables: nombre + cantidad; el rojo marca FAILED_TESTING. -->
-      <div class="mt-1.5 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-        <button
-          v-for="mod in pendingModules"
-          :key="mod.name"
-          type="button"
-          class="flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition"
-          :class="
-            selected.has(mod.name)
-              ? 'border-navy bg-navy text-white'
-              : 'border-sky/70 bg-white text-navy hover:bg-ice'
-          "
-          :title="`${mod.name} · entornos: ${mod.environments.join(', ')}`"
-          :aria-pressed="selected.has(mod.name)"
-          @click="toggle(mod.name)"
+      <!-- Una sección por entorno (DEMO | APP). En pantallas anchas van en dos
+           columnas; si no, se apilan. El panel padre scrollea si hay mucho. -->
+      <div class="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
+        <section
+          v-for="env in environments"
+          :key="env.name"
+          class="overflow-hidden rounded-md border border-sky/60 bg-white"
         >
-          <span class="max-w-[140px] truncate">{{ mod.name }}</span>
-          <span
-            class="rounded-full px-1 text-[10px]"
-            :class="selected.has(mod.name) ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
-          >
-            {{ mod.count }}
-          </span>
-          <span
-            v-if="mod.failedTesting > 0"
-            class="h-1.5 w-1.5 rounded-full bg-red-600"
-            :title="`${mod.failedTesting} en FAILED_TESTING`"
-            aria-hidden="true"
-          ></span>
-        </button>
+          <!-- Cabecera del entorno: nombre + total + marca de FAILED_TESTING. -->
+          <header class="flex items-center justify-between gap-2 border-b border-sky/50 bg-ice/50 px-2 py-1">
+            <span class="flex items-center gap-1.5 text-[11px] font-semibold text-night">
+              <i class="fa-solid fa-layer-group text-steel" aria-hidden="true"></i>
+              {{ env.name }}
+            </span>
+            <span class="flex items-center gap-1.5 text-[10px] text-mid">
+              <span class="rounded-full bg-ice px-1.5 py-0.5" :title="`${env.count} tareas pendientes`">
+                {{ env.count }}
+              </span>
+              <span
+                v-if="env.failedTesting > 0"
+                class="flex items-center gap-1 rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-red-700"
+                :title="`${env.failedTesting} en FAILED_TESTING`"
+              >
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                {{ env.failedTesting }}
+              </span>
+            </span>
+          </header>
+
+          <div class="divide-y divide-sky/40">
+            <!-- Módulo: fila seleccionable + tabla de sus tareas. -->
+            <div v-for="mod in env.modules" :key="`${env.name}-${mod.name}`" class="p-2">
+              <button
+                type="button"
+                class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left transition"
+                :class="selected.has(mod.name) ? 'bg-navy text-white' : 'text-night hover:bg-ice'"
+                :title="`${mod.name} · ${mod.count} tareas`"
+                :aria-pressed="selected.has(mod.name)"
+                @click="toggle(mod.name)"
+              >
+                <i
+                  class="fa-solid"
+                  :class="selected.has(mod.name) ? 'fa-square-check' : 'fa-square'"
+                  aria-hidden="true"
+                ></i>
+                <span class="min-w-0 flex-1 truncate text-[11px] font-semibold">{{ mod.name }}</span>
+                <span
+                  class="rounded-full px-1.5 text-[10px]"
+                  :class="selected.has(mod.name) ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
+                >
+                  {{ mod.count }}
+                </span>
+                <span
+                  v-if="mod.failedTesting > 0"
+                  class="flex items-center gap-1 text-[10px]"
+                  :class="selected.has(mod.name) ? 'text-white' : 'text-red-700'"
+                  :title="`${mod.failedTesting} en FAILED_TESTING`"
+                >
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                  {{ mod.failedTesting }}
+                </span>
+              </button>
+
+              <!-- Tabla compacta de tareas: #id, estado, creador y fecha. -->
+              <table class="mt-1 w-full table-fixed border-collapse text-[10px]">
+                <thead>
+                  <tr class="text-left text-sky">
+                    <th class="w-9 px-1 py-0.5 font-medium">#</th>
+                    <th class="w-24 px-1 py-0.5 font-medium">Estado</th>
+                    <th class="px-1 py-0.5 font-medium">Creador</th>
+                    <th class="w-16 px-1 py-0.5 font-medium">Fecha</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="task in mod.tasks" :key="`${mod.name}-${task.id}`" class="border-t border-sky/30">
+                    <td class="px-1 py-0.5 text-mid">{{ task.id ?? '—' }}</td>
+                    <td class="px-1 py-0.5">
+                      <span
+                        class="inline-block rounded border px-1 py-0.5 text-[9px] font-semibold"
+                        :class="statusClass(task.status)"
+                      >
+                        {{ task.status || '—' }}
+                      </span>
+                    </td>
+                    <td class="px-1 py-0.5 text-night">
+                      <span class="block truncate" :title="task.email">{{ task.email || '—' }}</span>
+                    </td>
+                    <td class="px-1 py-0.5 text-mid" :title="task.date || ''">{{ shortDate(task.date) }}</td>
+                  </tr>
+                  <tr v-if="mod.tasks.length === 0">
+                    <td colspan="4" class="px-1 py-0.5 text-sky">Sin detalle de tareas.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- Acción: trabajar en los módulos elegidos. -->

@@ -20,7 +20,7 @@
  * forma automática. El iframe se quitó a propósito: las apps de nginx
  * comparten origen y localStorage, por lo que embeberlas pisaba las sesiones.
  */
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import ChatConversation from './ChatConversation.vue';
 import CommandInput from './CommandInput.vue';
 
@@ -53,15 +53,77 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus']);
+const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove']);
 
 // Estado del worker de Gizmo de ESTE módulo y si está ocupado.
 const gizmoState = computed(() => props.gizmoModules[props.module.id]?.state);
 const moduleBusy = computed(() => gizmoState.value === 'working' || gizmoState.value === 'queued');
 
+// Pregunta pendiente del worker de este módulo (llega cuando está `awaiting`).
+const gizmoQuestion = computed(() => props.gizmoModules[props.module.id]?.question || '');
+
+// Segundos transcurridos desde que el worker pasó a estar ocupado. Se actualiza
+// cada segundo y solo corre mientras está ocupado.
+const elapsedSeconds = ref(0);
+let elapsedTimer = null;
+let busySince = null;
+
+/** Arranca (o reinicia) el contador de segundos del aviso de trabajo. */
+function startElapsed() {
+  if (elapsedTimer) {
+    return;
+  }
+  busySince = Date.now();
+  elapsedSeconds.value = 0;
+  elapsedTimer = setInterval(() => {
+    if (busySince) {
+      elapsedSeconds.value = Math.floor((Date.now() - busySince) / 1000);
+    }
+  }, 1000);
+}
+
+/** Detiene el contador y lo vuelve a cero. */
+function stopElapsed() {
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+  busySince = null;
+  elapsedSeconds.value = 0;
+}
+
+// Solo contamos tiempo mientras el worker está `working`/`queued`; al terminar,
+// el intervalo se limpia.
+watch(
+  moduleBusy,
+  (busy) => {
+    if (busy) {
+      startElapsed();
+    } else {
+      stopElapsed();
+    }
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(stopElapsed);
+
 // Consumo de tokens del worker (si el bridge lo informó). Se muestran solo
 // números; el resto de las palabras sobran.
 const usage = computed(() => props.gizmoModules[props.module.id]?.usage || null);
+
+// Modelo y variante del agente Gizmo que usa esta consola. El bridge los
+// resuelve del config de opencode y los adjunta a `gizmo:module`; si todavía no
+// los conocemos, la etiqueta se oculta sin romper la cabecera.
+const modelInfo = computed(() => {
+  const entry = props.gizmoModules[props.module.id];
+  const model = entry?.model || props.module.model || '';
+  const variant = entry?.variant || props.module.variant || '';
+  if (!model) {
+    return '';
+  }
+  return variant ? `${model} · ${variant}` : model;
+});
 
 /**
  * Abre el proyecto del módulo en una pestaña nueva, asumiendo que nginx lo
@@ -79,6 +141,11 @@ function openProject() {
 function handleSend({ message, attachments }) {
   emit('module-prompt', { project: props.module, message, attachments });
 }
+
+// Reenvía la opción elegida como respuesta a la pregunta pendiente del worker.
+function handleAnswer(answer) {
+  emit('answer', { projectId: props.module.id, answer });
+}
 </script>
 
 <template>
@@ -90,7 +157,13 @@ function handleSend({ message, attachments }) {
     <header class="flex shrink-0 items-center justify-between gap-2 border-b border-sky/50 px-3 py-2">
       <div class="flex min-w-0 items-center gap-2">
         <i class="fa-solid fa-video text-sm text-steel" aria-hidden="true"></i>
-        <h3 class="truncate text-sm font-semibold text-night" :title="module.path">{{ module.name }}</h3>
+        <div class="flex min-w-0 flex-col">
+          <h3 class="truncate text-sm font-semibold text-night" :title="module.path">{{ module.name }}</h3>
+          <!-- Modelo + variante del agente que atiende esta consola. -->
+          <span v-if="modelInfo" class="console-font truncate text-[10px] text-mid" :title="modelInfo">
+            {{ modelInfo }}
+          </span>
+        </div>
       </div>
       <div class="flex min-w-0 shrink-0 items-center gap-2">
         <span class="console-font hidden truncate text-[10px] text-steel sm:inline" :title="module.kind">
@@ -135,6 +208,17 @@ function handleSend({ message, attachments }) {
         >
           <i class="fa-solid text-xs" :class="focused ? 'fa-compress' : 'fa-expand'" aria-hidden="true"></i>
         </button>
+        <!-- Eliminar el módulo del dashboard (suelta su worker y su proceso).
+             El rojo se reserva para el peligro y solo aparece al pasar el mouse. -->
+        <button
+          type="button"
+          class="rounded p-1 text-sky transition hover:bg-red-100 hover:text-red-600"
+          title="Eliminar este módulo"
+          aria-label="Eliminar este módulo"
+          @click="emit('remove', module.id)"
+        >
+          <i class="fa-solid fa-trash-can text-xs" aria-hidden="true"></i>
+        </button>
       </div>
     </header>
 
@@ -146,9 +230,15 @@ function handleSend({ message, attachments }) {
         class="mb-1 flex shrink-0 items-center gap-1.5 text-[10px] text-steel"
       >
         <i class="fa-solid fa-ellipsis vega-pulse" aria-hidden="true"></i>
-        Gizmo está trabajando…
+        Gizmo está trabajando ({{ elapsedSeconds }}s)…
       </div>
-      <ChatConversation :messages="logs" show-debug fill />
+      <ChatConversation
+        :messages="logs"
+        :question="gizmoQuestion"
+        show-debug
+        fill
+        @answer="handleAnswer"
+      />
     </div>
 
     <!-- Pie: barra de comando con adjuntos, bloqueada mientras el worker trabaja. -->

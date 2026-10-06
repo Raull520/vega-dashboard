@@ -6,9 +6,10 @@
  * useBridge con los componentes de la interfaz y coordina las acciones del
  * usuario.
  *
- * El shell es una columna de altura completa (h-screen): barra de control
- * arriba, y debajo un layout de dos columnas (barra lateral de módulos +
- * grilla central de cámaras). El chat flotante de Gizmo se superpone al shell.
+ * El shell es una columna de altura completa (h-screen) cuya vista principal
+ * es sólo la grilla de cámaras. Un menú radial flotante (botón + satélites)
+ * abre, de a un panel por vez, los módulos, el chat principal, el monitoreo de
+ * consumo y las normativas.
  *
  * La grilla central muestra TODOS los módulos cargados a la vez, cada uno con
  * su consola y su barra de comando. No hay vista previa con iframe ni
@@ -16,17 +17,31 @@
  */
 import { computed, ref, watch } from 'vue';
 import { useBridge } from './composables/useBridge.js';
-import ControlBar from './components/ControlBar.vue';
-import ModuleSidebar from './components/ModuleSidebar.vue';
 import ModulePicker from './components/ModulePicker.vue';
 import CameraGrid from './components/CameraGrid.vue';
 import MainConsole from './components/MainConsole.vue';
-import GizmoAssistant from './components/GizmoAssistant.vue';
+import RadialMenu from './components/RadialMenu.vue';
+import ModulesPanel from './components/ModulesPanel.vue';
+import PanelPlaceholder from './components/PanelPlaceholder.vue';
 
-// Claves de localStorage PROPIAS de Vega para la lista de módulos cargados y
-// el módulo resaltado.
+// Claves de localStorage PROPIAS de Vega para la lista de módulos cargados, el
+// módulo resaltado y la ruta base.
 const MODULES_KEY = 'vega:modules';
 const SELECTED_KEY = 'vega:selectedModule';
+const BASE_PATH_KEY = 'vega:basePath';
+
+// Ruta base por defecto: las apps servidas por nginx viven acá. No hay UI para
+// cambiarla; si existe un valor previo en localStorage, se respeta.
+const DEFAULT_BASE_PATH = 'C:\\projects';
+
+/** Lee la ruta base guardada o cae al valor por defecto (best-effort). */
+function loadBasePath() {
+  try {
+    return localStorage.getItem(BASE_PATH_KEY) || DEFAULT_BASE_PATH;
+  } catch {
+    return DEFAULT_BASE_PATH;
+  }
+}
 
 // Estado y acciones que vienen del bridge (WebSocket + REST).
 const {
@@ -37,7 +52,6 @@ const {
   lastError,
   gizmoModules,
   gizmoTargets,
-  scan,
   fetchGizmoTasks,
   sendPrompt,
   sendGizmoChat,
@@ -46,6 +60,7 @@ const {
   appendSystemMessage,
   answerGizmo,
   stopGizmo,
+  stop,
   startGizmoWorkByName
 } = useBridge();
 
@@ -69,23 +84,25 @@ function loadSelectedId() {
   }
 }
 
-// Ruta base que se va a escanear (valor inicial de ejemplo).
-const basePath = ref('C:\\projects');
-// Raíz del workspace: es el `cwd` de la consola principal (`__main__`). Por
-// defecto, la última ruta base escaneada.
+// Ruta base que se usa como `cwd` para resolver los módulos con tareas.
+const basePath = ref(loadBasePath());
+// Raíz del workspace: es el `cwd` de la consola principal (`__main__`) y del
+// chat de Gizmo. Coincide con la ruta base.
 const workspaceRoot = ref(basePath.value);
 // Módulos cargados (persistidos) y el id resaltado en la grilla.
 const loadedModules = ref(loadModules());
 const highlightedId = ref(loadSelectedId());
 // ¿Está abierto el modal de selección de módulos?
 const pickerOpen = ref(false);
-// ¿Está colapsada la barra lateral de módulos?
-const sidebarCollapsed = ref(false);
 // Id del módulo en modo "foco" (null = grilla normal).
 const focusedId = ref(null);
-// Estado del panel flotante de chat de Gizmo, controlado desde App para que
-// sobreviva a abrirlo/cerrarlo. Gizmo es el objetivo por defecto.
-const chatOpen = ref(false);
+// Estado del menú radial: si está desplegado y cuál es el panel activo. Vive
+// acá para que abrir/cerrar no reinicie la sesión y para elegir qué componente
+// llena el slot del menú. La app ENTRA con el panel Módulos abierto: la grilla
+// vacía no es el estado de bienvenida.
+const menuOpen = ref(true);
+const activePanel = ref('modules');
+// Objetivo del Chat Principal. Gizmo es el objetivo por defecto.
 const chatTarget = ref('__gizmo__');
 
 // Persistimos la lista de módulos; si queda vacía, limpiamos el resaltado.
@@ -117,33 +134,12 @@ watch(highlightedId, (id) => {
   }
 });
 
-// Dispara el escaneo de la ruta base. Si sale bien, actualizamos la raíz del
-// workspace y abrimos el selector de módulos.
-async function handleScan() {
-  const result = await scan(basePath.value);
-  if (result?.ok && result.data?.basePath) {
-    workspaceRoot.value = result.data.basePath;
-  }
-  if (result?.ok) {
-    pickerOpen.value = true;
-  }
-}
-
 // Confirma la selección del modal: reemplaza los módulos cargados.
 function handlePickerConfirm(selected) {
   loadedModules.value = selected;
   pickerOpen.value = false;
   if (!selected.some((module) => module.id === highlightedId.value)) {
     highlightedId.value = selected[0]?.id || null;
-  }
-}
-
-// Resalta un módulo en la grilla (además la grilla lo trae a la vista).
-// Si hay un módulo en foco, el foco pasa al módulo seleccionado.
-function handleSelectModule(id) {
-  highlightedId.value = id;
-  if (focusedId.value) {
-    focusedId.value = id;
   }
 }
 
@@ -157,18 +153,6 @@ function handleUnfocus() {
   focusedId.value = null;
 }
 
-// Quita un módulo de la lista; si era el resaltado, pasa al primero.
-function handleRemoveModule(id) {
-  loadedModules.value = loadedModules.value.filter((module) => module.id !== id);
-  if (highlightedId.value === id) {
-    highlightedId.value = loadedModules.value[0]?.id || null;
-  }
-  // Si el módulo quitado era el que estaba en foco, volvemos a la grilla.
-  if (focusedId.value === id) {
-    focusedId.value = null;
-  }
-}
-
 // Envía un prompt escrito en una tarjeta de cámara al worker de Gizmo de ESE
 // módulo (con sus adjuntos opcionales). El eco local del mensaje se agrega solo
 // si hay texto.
@@ -176,13 +160,19 @@ function handleModulePrompt({ project, message, attachments }) {
   if (message) {
     appendUserMessage(project.id, message);
   }
-  const ok = sendGizmoChat({
-    targetId: project.id,
-    cwd: project.path,
-    name: project.name,
-    message,
-    attachments
-  });
+  // Un mensaje que arranca con `/` es un comando de opencode: se ejecuta como
+  // comando (`--command`) por el camino de procesos, no como chat de Gizmo. El
+  // bridge valida el nombre y avisa si el comando no existe.
+  const isCommand = typeof message === 'string' && message.trim().startsWith('/');
+  const ok = isCommand
+    ? sendPrompt({ projectId: project.id, cwd: project.path, message, attachments })
+    : sendGizmoChat({
+        targetId: project.id,
+        cwd: project.path,
+        name: project.name,
+        message,
+        attachments
+      });
   if (!ok) {
     appendSystemMessage(project.id, 'No se pudo enviar: el bridge no está conectado.');
   }
@@ -214,15 +204,28 @@ function handleMainSend({ projectId, cwd, message, attachments }) {
 }
 
 /**
- * Abre/cierra el panel flotante de chat desde el botón de Gizmo. Al abrirlo
- * siempre apunta a Gizmo, que es el chat por defecto.
+ * Abre/cierra el menú radial desde el botón principal. Al cerrarlo se colapsan
+ * todos los satélites y se cierra el panel activo.
  */
-function handleToggleGizmoConsole() {
-  const nextOpen = !chatOpen.value;
-  chatOpen.value = nextOpen;
-  if (nextOpen) {
+function handleMenuToggle() {
+  menuOpen.value = !menuOpen.value;
+  if (!menuOpen.value) {
+    activePanel.value = null;
+  }
+}
+
+/** Activa el panel elegido; sólo puede haber uno activo a la vez. */
+function handleSelectPanel(id) {
+  if (id === 'chat') {
+    // El Chat Principal siempre arranca apuntando a Gizmo.
     chatTarget.value = '__gizmo__';
   }
+  activePanel.value = id;
+}
+
+/** Cierra el panel activo sin colapsar el menú. */
+function handleClosePanel() {
+  activePanel.value = null;
 }
 
 /** Reenvía la respuesta a una pregunta pendiente de un worker de Gizmo. */
@@ -236,16 +239,49 @@ function handleGizmoStop(projectId) {
 }
 
 /**
+ * Quita un módulo del dashboard: suelta su worker de Gizmo, detiene el proceso
+ * del módulo (si corresponde), lo saca de la lista cargada y limpia el
+ * resaltado/foco si era el elegido. Los watchers de `loadedModules` y
+ * `highlightedId` persisten el cambio en localStorage. Así, tras recargar la
+ * página, un módulo "trabado" siempre se puede sacar.
+ */
+function handleRemoveModule(moduleId) {
+  if (!moduleId) {
+    return;
+  }
+  const project = loadedModules.value.find((module) => module.id === moduleId);
+  // El worker de Gizmo se detiene siempre; el proceso del módulo, si existe.
+  stopGizmo(moduleId);
+  if (project) {
+    stop(project);
+  }
+  loadedModules.value = loadedModules.value.filter((module) => module.id !== moduleId);
+  if (highlightedId.value === moduleId) {
+    highlightedId.value = null;
+  }
+  if (focusedId.value === moduleId) {
+    focusedId.value = null;
+  }
+}
+
+/**
  * Arranca workers de Gizmo a partir de los NOMBRES de módulo elegidos en el
- * chat. El bridge los resuelve contra la ruta base y responde con
+ * panel Módulos. El bridge los resuelve contra la ruta base y responde con
  * `gizmo:targets`; el watcher de abajo levanta las cámaras correspondientes.
  */
 function handleGizmoWorkByName(names) {
-  const ok = startGizmoWorkByName(names, workspaceRoot.value);
+  const ok = startGizmoWorkByName(names, basePath.value);
   if (!ok) {
     appendSystemMessage('__gizmo__', 'No se pudo pedir trabajo: el bridge no está conectado.');
   }
 }
+
+// ¿Gizmo (chat) está ocupado con un turno? Se usa para bloquear el botón de
+// trabajo del panel Módulos mientras hay una respuesta en curso.
+const gizmoChatBusy = computed(() => {
+  const state = gizmoModules['__gizmo__']?.state;
+  return state === 'working' || state === 'queued';
+});
 
 // Objetivos virtuales que no son módulos reales y no deben aparecer como
 // trabajos (el worker de chat de Gizmo es `__gizmo__`).
@@ -293,92 +329,29 @@ watch(gizmoTargets, (targets) => {
     });
   }
 });
-
-// Bandera local: el arranque automático del chat de Gizmo se dispara como
-// máximo una vez por carga de página.
-let gizmoAutoStarted = false;
-
-// Arranque automático: cuando el panel de chat está abierto y apuntando a
-// Gizmo, hay conexión y todavía no existe conversación previa, pedimos el
-// primer turno con `start: true` (el bridge reencuadra a Gizmo con la ruta base
-// y el protocolo).
-watch(
-  () => [
-    chatOpen.value,
-    chatTarget.value,
-    connected.value,
-    logs['__gizmo__']?.length || 0
-  ],
-  () => {
-    if (gizmoAutoStarted) {
-      return;
-    }
-    if (!chatOpen.value || chatTarget.value !== '__gizmo__') {
-      return;
-    }
-    if (!connected.value || logs['__gizmo__']?.length) {
-      return;
-    }
-    gizmoAutoStarted = true;
-    sendGizmoChat({
-      targetId: '__gizmo__',
-      cwd: workspaceRoot.value,
-      name: 'Gizmo',
-      message: '',
-      start: true
-    });
-  },
-  { immediate: true }
-);
 </script>
 
 <template>
   <!-- Shell de altura completa: sin márgenes exteriores desperdiciados. El
        fondo `ice` y el degradado vienen del body; el shell queda transparente. -->
   <div class="flex h-screen flex-col overflow-hidden bg-transparent text-night">
-    <ControlBar
-      v-model:base-path="basePath"
-      :connected="connected"
-      @scan="handleScan"
-    />
-
-    <!-- Aviso del último error del bridge, si hubo. Único uso semántico del rojo. -->
-    <p
-      v-if="lastError"
-      class="flex items-center gap-2 border-b border-red-300 bg-red-100 px-3 py-1.5 text-[11px] text-red-700 sm:px-4"
-    >
-      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-      {{ lastError }}
-    </p>
-
-    <!-- Layout principal: barra lateral de módulos + grilla central de cámaras. -->
-    <div class="flex min-h-0 flex-1">
-      <ModuleSidebar
+    <!-- Vista principal: sólo la grilla de cámaras a pantalla completa. -->
+    <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <CameraGrid
         :modules="loadedModules"
         :statuses="statuses"
-        :selected-id="highlightedId"
-        :collapsed="sidebarCollapsed"
-        @select="handleSelectModule"
+        :logs="logs"
+        :highlighted-id="highlightedId"
+        :focused-id="focusedId"
+        :gizmo-modules="gizmoModules"
+        @module-prompt="handleModulePrompt"
+        @clear-logs="handleClearLogs"
+        @focus="handleFocus"
+        @unfocus="handleUnfocus"
+        @answer="handleGizmoAnswer"
         @remove="handleRemoveModule"
-        @add="pickerOpen = true"
-        @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
       />
-
-      <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <CameraGrid
-          :modules="loadedModules"
-          :statuses="statuses"
-          :logs="logs"
-          :highlighted-id="highlightedId"
-          :focused-id="focusedId"
-          :gizmo-modules="gizmoModules"
-          @module-prompt="handleModulePrompt"
-          @clear-logs="handleClearLogs"
-          @focus="handleFocus"
-          @unfocus="handleUnfocus"
-        />
-      </main>
-    </div>
+    </main>
 
     <!-- Modal para elegir qué proyectos cargar como módulos. -->
     <ModulePicker
@@ -389,15 +362,31 @@ watch(
       @close="pickerOpen = false"
     />
 
-    <!-- Asistente flotante de Gizmo. Al abrirlo despliega el panel de chat con
-         MainConsole adentro (slot). Va al final para quedar por encima del resto. -->
-    <GizmoAssistant
-      :fetch-tasks="fetchGizmoTasks"
-      :connected="connected"
-      :open="chatOpen"
-      @toggle-console="handleToggleGizmoConsole"
+    <!-- Menú radial: botón flotante + satélites + panel activo (slot). El
+         contenido del slot lo decide `activePanel`. Va al final para quedar por
+         encima del resto. -->
+    <RadialMenu
+      :open="menuOpen"
+      :active-panel="activePanel"
+      @toggle="handleMenuToggle"
+      @select-panel="handleSelectPanel"
+      @close-panel="handleClosePanel"
     >
+      <!-- Módulos: el selector de "Módulos con tareas". Elegir chips y
+           "Trabajar" arranca los workers vía `gizmo:work`. -->
+      <ModulesPanel
+        v-if="activePanel === 'modules'"
+        :connected="connected"
+        :last-error="lastError"
+        :busy="gizmoChatBusy"
+        :fetch-tasks="fetchGizmoTasks"
+        @work="handleGizmoWorkByName"
+      />
+
+      <!-- Chat Principal: consola de chat. Arranca VACÍA: el primer turno lo
+           dispara el primer mensaje del usuario. -->
       <MainConsole
+        v-else-if="activePanel === 'chat'"
         :projects="loadedModules"
         :workspace-root="workspaceRoot"
         :logs="logs"
@@ -406,14 +395,25 @@ watch(
         :target="chatTarget"
         :work-items="gizmoWorkItems"
         :gizmo-modules="gizmoModules"
-        :fetch-tasks="fetchGizmoTasks"
         @send="handleMainSend"
         @clear-logs="handleClearLogs"
         @update:target="chatTarget = $event"
         @answer="handleGizmoAnswer"
         @stop="handleGizmoStop"
-        @work="handleGizmoWorkByName"
       />
-    </GizmoAssistant>
+
+      <!-- Consumo y normativas: marcador de posición en esta etapa. -->
+      <PanelPlaceholder
+        v-else-if="activePanel === 'consumption'"
+        title="Monitoreo de Consumo"
+        icon="fa-gauge-high"
+      />
+
+      <PanelPlaceholder
+        v-else-if="activePanel === 'norms'"
+        title="Normativas"
+        icon="fa-scroll"
+      />
+    </RadialMenu>
   </div>
 </template>

@@ -6,8 +6,9 @@
  * ProcessManager.
  *
  * Endpoints REST:
- *  - GET  /api/health  → { ok: true }
- *  - POST /api/scan    → { basePath, projects: [...] }
+ *  - GET  /api/health   → { ok: true }
+ *  - POST /api/scan     → { basePath, projects: [...] }
+ *  - GET  /api/commands → { ok: true, commands: [...] } (slash-commands)
  *
  * WebSocket: ws://localhost:<PORT>/ws
  */
@@ -17,6 +18,7 @@ import cors from 'cors';
 
 import { scanProjects } from './src/scanner.js';
 import { fetchGizmoTasks } from './src/gizmo.js';
+import { listCommands } from './src/commands.js';
 import { ProcessManager } from './src/processManager.js';
 import { GizmoManager } from './src/gizmoManager.js';
 import { createWsHub } from './src/wsHub.js';
@@ -73,6 +75,12 @@ app.get('/api/gizmo/tasks', async (_req, res) => {
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || 'Gizmo tasks failed' });
   }
+});
+
+// Slash-commands disponibles para el compositor. Solo exponemos nombre y
+// descripción; nunca rutas, tokens ni URLs de tareas.
+app.get('/api/commands', (_req, res) => {
+  res.json({ ok: true, commands: listCommands() });
 });
 
 // Cualquier otra ruta devuelve 404 en JSON.

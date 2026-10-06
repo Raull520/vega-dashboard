@@ -30,3 +30,6 @@ desktop.ini
 
 # Tooling (índice local de CodeGraph)
 .codegraph/
+
+# Skill registry local index
+.atl/

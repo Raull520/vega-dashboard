@@ -73,14 +73,45 @@ async function resolveEnvironments() {
 }
 
 /**
+ * Elige el correo de la persona que creó/asignó la tarea. En la API real el
+ * campo `created_by` es un correo (el creador); si faltara, se cae al correo
+ * del tester (`tester_email`) y, por último, al de la persona asignada.
+ *
+ * Solo devuelve el valor; nunca lo imprime en logs.
+ */
+function resolveTaskEmail(task) {
+  const candidates = [task?.created_by, task?.tester_email, task?.assigned_to_email];
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Normaliza una tarea cruda a la forma que consume el frontend. NO incluye
+ * tokens ni URLs: solo los campos que el panel Módulos necesita mostrar.
+ */
+function toTaskSummary(task) {
+  return {
+    id: task?.id ?? null,
+    status: task?.status ?? '',
+    description: task?.description ?? '',
+    email: resolveTaskEmail(task),
+    date: task?.task_estimated_resolution_date ?? null
+  };
+}
+
+/**
  * Agrupa las tareas de un entorno por módulo (clave case-insensitive) y
  * devuelve el resumen del entorno.
  *
- * Por módulo: cantidad, cantidad con FAILED_TESTING y la fecha de entrega más
- * próxima. Los módulos se ordenan por fecha más próxima (sin fecha al final) y,
- * a igualdad de fecha, por cantidad descendente.
+ * Por módulo: cantidad, cantidad con FAILED_TESTING, la fecha de entrega más
+ * próxima y la lista de tareas (`tasks`). Los módulos se ordenan por fecha más
+ * próxima (sin fecha al final) y, a igualdad de fecha, por cantidad descendente.
  */
-function summarizeEnvironment(name, results) {
+export function summarizeEnvironment(name, results) {
   const modulesByKey = new Map();
   let failedTesting = 0;
 
@@ -90,11 +121,12 @@ function summarizeEnvironment(name, results) {
 
     let entry = modulesByKey.get(key);
     if (!entry) {
-      entry = { name: moduleName, count: 0, failedTesting: 0, nextDate: null };
+      entry = { name: moduleName, count: 0, failedTesting: 0, nextDate: null, tasks: [] };
       modulesByKey.set(key, entry);
     }
 
     entry.count += 1;
+    entry.tasks.push(toTaskSummary(task));
 
     if (task?.status === 'FAILED_TESTING') {
       entry.failedTesting += 1;

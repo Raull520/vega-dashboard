@@ -30,6 +30,7 @@
 import { EventEmitter } from 'node:events';
 import { spawnCommand } from './spawnCommand.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
+import { parseSlashCommand } from './commands.js';
 
 // Cualquier línea que mencione gentle-ai se marca como stream "gentle".
 const GENTLE_PATTERN = /gentle-?ai/i;
@@ -181,6 +182,9 @@ export class ProcessManager extends EventEmitter {
    * - A partir del segundo prompt del mismo objetivo se agrega `--continue`.
    * - Los adjuntos (imágenes) se escriben como archivos temporales y se pasan
    *   con `--file <ruta absoluta>`.
+   * - Si el mensaje empieza con un slash-command conocido (`/sdd-status`), se
+   *   ejecuta con `--command <nombre>` y el resto del texto viaja como
+   *   argumentos del comando. Un `/comando-inexistente` se rechaza sin lanzar.
    *
    * Es `async` porque validar y escribir los adjuntos en disco es asíncrono.
    */
@@ -190,6 +194,18 @@ export class ProcessManager extends EventEmitter {
     }
     if (typeof message !== 'string' || message.trim() === '') {
       return { ok: false, error: 'message is required' };
+    }
+
+    // Slash-commands: un mensaje que empieza con `/` se ejecuta como comando de
+    // OpenCode (`opencode run --command <nombre> <args>`) en vez de mandarse como
+    // texto de chat. Si empieza con `/` pero el comando no existe, avisamos y NO
+    // lanzamos nada (así un `/hola` no arranca un proceso por error).
+    const slashCommand = parseSlashCommand(message);
+    if (message.trim().startsWith('/') && !slashCommand) {
+      const name = message.trim().slice(1).split(/\s+/)[0] || '';
+      const line = `Comando no reconocido: /${name}. Escribí "/" en el compositor para ver los comandos disponibles.`;
+      this.emit('log', { projectId, stream: 'system', line, ts: Date.now() });
+      return { ok: false, error: line };
     }
 
     const isMain = projectId === MAIN_TARGET;
@@ -243,15 +259,29 @@ export class ProcessManager extends EventEmitter {
     const resolvedAgent = this.#resolveAgent(projectId, agent);
 
     // Armamos los argumentos:
-    // run --agent <agente> --thinking --print-logs [--continue] [--file <p>...] "<mensaje>"
+    // run --agent <agente> --thinking --print-logs [--command <nombre>] [--continue] [--file <p>...] "<mensaje>"
+    // Con un slash-command agregamos `--command <nombre>` y usamos sus argumentos
+    // como mensaje posicional (OpenCode toma ese mensaje como argumentos del
+    // comando). Sin slash-command, el mensaje viaja como siempre.
     const args = [...OPENCODE_RUN_ARGS, '--agent', resolvedAgent, ...RUN_FLAGS];
+    if (slashCommand) {
+      args.push('--command', slashCommand.command);
+    }
     if (continued) {
       args.push('--continue');
     }
     for (const filePath of tempFiles) {
       args.push('--file', filePath);
     }
-    args.push(message);
+    if (slashCommand) {
+      // Un comando sin argumentos no lleva posicional: queda a cargo del propio
+      // comando resolver `$ARGUMENTS` vacío.
+      if (slashCommand.args) {
+        args.push(slashCommand.args);
+      }
+    } else {
+      args.push(message);
+    }
 
     let child;
     try {

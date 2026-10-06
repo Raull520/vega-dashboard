@@ -14,8 +14,18 @@
  * mientras el worker de Gizmo del módulo está ocupado).
  *
  * Atajos: Enter envía; Shift+Enter inserta un salto de línea.
+ *
+ * Si `allowCommands` está activo (por defecto), al escribir `/` aparece una
+ * paleta con los slash-commands disponibles (flechas para navegar, Enter/Tab
+ * para elegir, Esc para cerrar). Elegir uno inserta `/nombre `.
  */
-import { ref } from 'vue';
+import { nextTick, onMounted, ref } from 'vue';
+import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
+
+// Altura base de la fila del compositor (36px) y tope de crecimiento del
+// textarea (96px), para que el campo y los botones queden alineados.
+const COMPOSER_HEIGHT = '36px';
+const TEXTAREA_MAX_HEIGHT = 96;
 
 // Límites de adjuntos (espejo de los límites que aplica el bridge).
 const MAX_ATTACHMENTS = 3;
@@ -34,12 +44,36 @@ const props = defineProps({
   allowAttachments: {
     type: Boolean,
     default: false
+  },
+  // ¿Habilitar el autocompletado de slash-commands?
+  allowCommands: {
+    type: Boolean,
+    default: true
   }
 });
 
 const emit = defineEmits(['send']);
 // Texto que está escribiendo el usuario.
 const text = ref('');
+
+// Autocompletado de slash-commands (compartido con el Chat Principal).
+const {
+  open: paletteOpen,
+  items: paletteItems,
+  activeIndex: paletteActiveIndex,
+  load: loadPaletteCommands,
+  update: updatePalette,
+  close: closePalette,
+  insert: insertCommand,
+  handleKeydown: handlePaletteKeydown
+} = useCommandPalette(text, { enabled: () => props.allowCommands });
+
+onMounted(() => {
+  if (props.allowCommands) {
+    loadPaletteCommands();
+  }
+});
+
 // Adjuntos ya leídos a base64 y listos para enviar.
 const attachments = ref([]);
 // Mensaje corto de estado (por ejemplo, un archivo demasiado grande).
@@ -144,10 +178,33 @@ function handlePaste(event) {
 
 /** Enter envía; Shift+Enter inserta un salto de línea. */
 function handleKeydown(event) {
+  // La paleta tiene prioridad: consume flechas, Enter/Tab y Esc si está abierta.
+  if (handlePaletteKeydown(event)) {
+    return;
+  }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     submit();
   }
+}
+
+/** Ajusta el alto del textarea y refresca la paleta con el texto actual. */
+function handleInput(event) {
+  autoGrow();
+  updatePalette(event.target.value);
+}
+
+/**
+ * Ajusta el alto del textarea a su contenido, hasta un tope. Así arranca a la
+ * altura base de la fila y crece de forma prolija cuando el texto es largo.
+ */
+function autoGrow() {
+  const element = textarea.value;
+  if (!element) {
+    return;
+  }
+  element.style.height = 'auto';
+  element.style.height = `${Math.min(element.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
 }
 
 /** Valida y emite el texto (y los adjuntos); después limpia el campo. */
@@ -170,6 +227,13 @@ function submit() {
   text.value = '';
   clearAttachments();
   notice.value = '';
+  closePalette();
+  // Vuelve el textarea a su altura base tras vaciarlo.
+  nextTick(() => {
+    if (textarea.value) {
+      textarea.value.style.height = COMPOSER_HEIGHT;
+    }
+  });
 }
 </script>
 
@@ -204,16 +268,24 @@ function submit() {
       </div>
     </div>
 
-    <div class="flex items-end gap-2">
-      <i class="fa-solid fa-chevron-right select-none pb-2 text-[10px] text-steel" aria-hidden="true"></i>
+    <div class="relative flex items-end gap-2">
+      <!-- Paleta de slash-commands, flotando por encima del campo. -->
+      <CommandPalette
+        v-if="paletteOpen"
+        :items="paletteItems"
+        :active-index="paletteActiveIndex"
+        @select="insertCommand"
+        @hover="paletteActiveIndex = $event"
+      />
       <textarea
         ref="textarea"
         v-model="text"
         rows="1"
         :placeholder="placeholder"
         :disabled="disabled"
-        class="console-font max-h-24 min-h-[30px] min-w-0 flex-1 resize-none rounded border border-sky/70 bg-white px-2 py-1 text-xs text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50 disabled:opacity-50"
+        class="console-font h-9 max-h-24 min-w-0 flex-1 resize-none overflow-y-auto rounded border border-sky/70 bg-white px-2 py-1.5 text-xs leading-5 text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50 disabled:opacity-50"
         @keydown="handleKeydown"
+        @input="handleInput"
         @paste="handlePaste"
       ></textarea>
 
@@ -229,7 +301,7 @@ function submit() {
         />
         <button
           type="button"
-          class="rounded border border-steel/70 bg-white p-1.5 text-steel transition hover:bg-ice hover:text-navy disabled:opacity-40"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-steel/70 bg-white text-steel transition hover:bg-ice hover:text-navy disabled:opacity-40"
           title="Adjuntar imagen"
           aria-label="Adjuntar imagen"
           :disabled="disabled"
@@ -241,7 +313,7 @@ function submit() {
 
       <button
         type="button"
-        class="flex items-center gap-1.5 rounded border border-navy bg-navy px-2 py-1 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
+        class="flex h-9 shrink-0 items-center gap-1.5 rounded border border-navy bg-navy px-2.5 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
         :disabled="disabled"
         title="Enviar la instrucción"
         aria-label="Enviar la instrucción"

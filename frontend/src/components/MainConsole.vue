@@ -17,11 +17,16 @@
  *  - Enter: envía.
  *  - Shift+Enter: inserta un salto de línea.
  *  - Tab: cambia de objetivo.
+ *
+ * Con objetivos que NO son Gizmo (`__main__` o un módulo) el compositor ofrece
+ * el autocompletado de slash-commands; el chat de Gizmo queda como conversación
+ * simple, sin paleta.
  */
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import ConsoleDrawer from './ConsoleDrawer.vue';
 import ChatConversation from './ChatConversation.vue';
-import GizmoTaskPicker from './GizmoTaskPicker.vue';
+import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
+import { extractNumberedOptions } from '../utils/messageFormat.js';
 
 // Objetivo virtual del orquestador gentle-ai (debe coincidir con el bridge).
 const MAIN_TARGET = '__main__';
@@ -68,12 +73,6 @@ const props = defineProps({
   gizmoModules: {
     type: Object,
     default: () => ({})
-  },
-  // Función que consulta las tareas pendientes. Si viene, el selector de
-  // módulos con tareas se muestra dentro del chat de Gizmo.
-  fetchTasks: {
-    type: Function,
-    default: null
   }
 });
 
@@ -82,8 +81,7 @@ const emit = defineEmits([
   'clear-logs',
   'update:target',
   'answer',
-  'stop',
-  'work'
+  'stop'
 ]);
 
 // Texto del campo multilínea.
@@ -124,9 +122,78 @@ const currentTarget = computed(
 const isMainTarget = computed(() => target.value === MAIN_TARGET);
 const isGizmoTarget = computed(() => target.value === GIZMO_TARGET);
 
+// Autocompletado de slash-commands (compartido con las consolas de módulos).
+// El chat de Gizmo queda EXCLUIDO: ahí el compositor es conversación simple.
+const {
+  open: paletteOpen,
+  items: paletteItems,
+  activeIndex: paletteActiveIndex,
+  load: loadPaletteCommands,
+  update: updatePalette,
+  close: closePalette,
+  insert: insertCommand,
+  handleKeydown: handlePaletteKeydown
+} = useCommandPalette(text, { enabled: () => !isGizmoTarget.value });
+
+onMounted(loadPaletteCommands);
+
+// Al cambiar a Gizmo, cerramos cualquier paleta que haya quedado abierta.
+watch(target, () => {
+  if (isGizmoTarget.value) {
+    closePalette();
+  }
+});
+
 // Estado del worker de chat de Gizmo y si está ocupado (un turno puede tardar).
 const gizmoState = computed(() => props.gizmoModules?.[GIZMO_TARGET]?.state);
 const gizmoBusy = computed(() => gizmoState.value === 'working' || gizmoState.value === 'queued');
+
+// Pregunta pendiente del chat de Gizmo (si quedó esperando una decisión).
+const gizmoQuestion = computed(() => props.gizmoModules?.[GIZMO_TARGET]?.question || '');
+
+// Segundos transcurridos desde que el chat de Gizmo empezó a escribir. Se
+// actualiza cada segundo y solo corre mientras está ocupado.
+const writingSeconds = ref(0);
+let writingTimer = null;
+let writingSince = null;
+
+/** Arranca (o reinicia) el contador de segundos del aviso "escribiendo". */
+function startWritingTimer() {
+  if (writingTimer) {
+    return;
+  }
+  writingSince = Date.now();
+  writingSeconds.value = 0;
+  writingTimer = setInterval(() => {
+    if (writingSince) {
+      writingSeconds.value = Math.floor((Date.now() - writingSince) / 1000);
+    }
+  }, 1000);
+}
+
+/** Detiene el contador y lo vuelve a cero. */
+function stopWritingTimer() {
+  if (writingTimer) {
+    clearInterval(writingTimer);
+    writingTimer = null;
+  }
+  writingSince = null;
+  writingSeconds.value = 0;
+}
+
+watch(
+  gizmoBusy,
+  (busy) => {
+    if (busy) {
+      startWritingTimer();
+    } else {
+      stopWritingTimer();
+    }
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(stopWritingTimer);
 
 // Logs y estado del objetivo ACTUALMENTE seleccionado. Así el panel muestra la
 // conversación/terminal del objetivo elegido, no siempre la del orquestador.
@@ -277,6 +344,10 @@ function handlePaste(event) {
 
 /** Enter envía; Shift+Enter salta de línea; Tab cambia de objetivo. */
 function handleKeydown(event) {
+  // La paleta tiene prioridad: consume flechas, Enter/Tab y Esc si está abierta.
+  if (handlePaletteKeydown(event)) {
+    return;
+  }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     submit();
@@ -286,6 +357,11 @@ function handleKeydown(event) {
     event.preventDefault();
     cycleTarget();
   }
+}
+
+/** Refresca la paleta de comandos con el texto actual del compositor. */
+function handleComposerInput(event) {
+  updatePalette(event.target.value);
 }
 
 /** Envía la instrucción compuesta al objetivo actual. */
@@ -332,6 +408,7 @@ function submit() {
 
   text.value = '';
   clearAttachments();
+  closePalette();
 }
 
 // ---------------------------------------------------------------------------
@@ -394,6 +471,22 @@ function submitWorkAnswer(projectId) {
   answers[projectId] = '';
 }
 
+/** Opciones de botón para la pregunta de un worker (si trae lista numerada). */
+function workItemOptions(item) {
+  return extractNumberedOptions(item?.question || '');
+}
+
+/** Responde con una opción elegida (botón) a un worker que espera decisión. */
+function answerWorkItem(projectId, option) {
+  emit('answer', { projectId, answer: option });
+  answers[projectId] = '';
+}
+
+/** Reenvía al padre la opción elegida en el chat actual (objetivo Gizmo). */
+function handleConversationAnswer(option) {
+  emit('answer', { projectId: GIZMO_TARGET, answer: option });
+}
+
 /** "Pasar a otro": oculta la fila y avisa al bridge para que libere el worker. */
 function passToAnother(projectId) {
   emit('stop', projectId);
@@ -442,17 +535,6 @@ function passToAnother(projectId) {
     <div class="min-h-0 flex-1 overflow-hidden px-3 pt-2 sm:px-4">
       <!-- Gizmo: conversación estilo WhatsApp + franja compacta de workers. -->
       <div v-if="isGizmoTarget" class="flex h-full min-h-0 flex-col">
-        <!-- Opciones por defecto: módulos con tareas pendientes, elegibles como
-             chips. Emite `work` con los nombres elegidos. -->
-        <GizmoTaskPicker
-          v-if="fetchTasks"
-          class="mb-2 shrink-0"
-          :fetch-tasks="fetchTasks"
-          :connected="connected"
-          :busy="gizmoBusy"
-          @work="emit('work', $event)"
-        />
-
         <div
           v-if="visibleWorkItems.length > 0"
           class="mb-2 max-h-40 shrink-0 space-y-1.5 overflow-y-auto rounded-lg border border-sky/60 bg-mist p-2"
@@ -479,6 +561,19 @@ function passToAnother(projectId) {
               <p v-if="item.question" class="mt-1 whitespace-pre-line text-[11px] text-mid">
                 {{ item.question }}
               </p>
+              <!-- Opciones numeradas: un click responde la pregunta. -->
+              <div v-if="workItemOptions(item).length >= 2" class="mt-1.5 flex flex-wrap gap-1.5">
+                <button
+                  v-for="(option, optionIndex) in workItemOptions(item)"
+                  :key="optionIndex"
+                  type="button"
+                  class="rounded-full border border-steel/70 bg-white px-2.5 py-1 text-left text-[11px] text-navy transition hover:border-steel hover:bg-ice"
+                  :title="option"
+                  @click="answerWorkItem(item.projectId, option)"
+                >
+                  <span class="console-font mr-1 text-steel">{{ optionIndex + 1 }}.</span>{{ option }}
+                </button>
+              </div>
               <div class="mt-1.5 flex items-center gap-1.5">
                 <input
                   v-model="answers[item.projectId]"
@@ -529,14 +624,19 @@ function passToAnother(projectId) {
         </div>
 
         <div class="min-h-0 flex-1">
-          <ChatConversation :messages="currentLogs" fill />
+          <ChatConversation
+            :messages="currentLogs"
+            :question="gizmoQuestion"
+            fill
+            @answer="handleConversationAnswer"
+          />
         </div>
 
         <!-- Aviso mientras Gizmo genera su respuesta, con escape para cortar. -->
         <div v-if="gizmoBusy" class="mt-1 flex shrink-0 items-center gap-2 text-[10px] text-steel">
           <span class="flex items-center gap-1.5">
             <i class="fa-solid fa-ellipsis vega-pulse" aria-hidden="true"></i>
-            Gizmo está escribiendo…
+            Gizmo está escribiendo ({{ writingSeconds }}s)…
           </span>
           <button
             type="button"
@@ -587,16 +687,25 @@ function passToAnother(projectId) {
         </div>
       </div>
 
-      <div class="flex items-end gap-2">
-        <!-- Campo multilínea. -->
+      <div class="relative flex items-end gap-2">
+        <!-- Paleta de slash-commands (oculta en el objetivo Gizmo). -->
+        <CommandPalette
+          v-if="paletteOpen"
+          :items="paletteItems"
+          :active-index="paletteActiveIndex"
+          @select="insertCommand"
+          @hover="paletteActiveIndex = $event"
+        />
+        <!-- Campo multilínea: misma altura base (h-9) que los botones. -->
         <textarea
           ref="textarea"
           v-model="text"
           rows="1"
           placeholder="Escribí una instrucción... (Enter envía, Shift+Enter salta de línea)"
           aria-label="Instrucción para OpenCode"
-          class="console-font max-h-32 min-h-[34px] min-w-0 flex-1 resize-none rounded-lg border border-sky/70 bg-white px-3 py-2 text-xs text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
+          class="console-font h-9 min-w-0 flex-1 resize-none overflow-y-auto rounded border border-sky/70 bg-white px-2 py-1.5 text-xs leading-5 text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
           @keydown="handleKeydown"
+          @input="handleComposerInput"
           @paste="handlePaste"
         ></textarea>
 
@@ -611,23 +720,23 @@ function passToAnother(projectId) {
         />
         <button
           type="button"
-          class="flex items-center gap-1.5 rounded-lg border border-steel bg-white px-2.5 py-2 text-xs text-navy transition hover:bg-ice"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-steel/70 bg-white text-steel transition hover:bg-ice hover:text-navy"
           title="Adjuntar imagen"
           aria-label="Adjuntar imagen"
           @click="openFilePicker"
         >
-          <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
+          <i class="fa-solid fa-paperclip text-xs" aria-hidden="true"></i>
         </button>
 
         <button
           type="button"
-          class="flex items-center gap-2 rounded-lg border border-navy bg-navy px-3 py-2 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
+          class="flex h-9 shrink-0 items-center gap-2 rounded border border-navy bg-navy px-2.5 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
           :disabled="!connected || (isGizmoTarget && gizmoBusy)"
           title="Enviar la instrucción"
           aria-label="Enviar la instrucción"
           @click="submit"
         >
-          <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
+          <i class="fa-solid fa-paper-plane text-[10px]" aria-hidden="true"></i>
           <span class="hidden sm:inline">Enviar</span>
         </button>
       </div>
