@@ -35,10 +35,16 @@ const props = defineProps({
   focusedId: {
     type: String,
     default: null
+  },
+  // Estado de los workers de Gizmo por objetivo (`gizmoModules` del bridge).
+  // Se reenvía a cada tarjeta para mostrar el consumo y bloquear el compositor.
+  gizmoModules: {
+    type: Object,
+    default: () => ({})
   }
 });
 
-const emit = defineEmits(['agent-prompt', 'clear-logs', 'focus', 'unfocus']);
+const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus']);
 
 // Columnas balanceadas según la cantidad de módulos: 1->1, 2->2, 3->2, 4->2,
 // 5->3, 6->3, 9->3. Así 4 módulos forman una cruz 2x2 equilibrada.
@@ -75,7 +81,8 @@ watch(
         :highlighted="false"
         :status="statuses[focusedModule.id] || 'idle'"
         :logs="logs[focusedModule.id] || []"
-        @agent-prompt="emit('agent-prompt', $event)"
+        :gizmo-modules="gizmoModules"
+        @module-prompt="emit('module-prompt', $event)"
         @clear-logs="emit('clear-logs', $event)"
         @focus="emit('focus', $event)"
         @unfocus="emit('unfocus')"
@@ -107,7 +114,8 @@ watch(
           :highlighted="highlightedId === module.id"
           :status="statuses[module.id] || 'idle'"
           :logs="logs[module.id] || []"
-          @agent-prompt="emit('agent-prompt', $event)"
+          :gizmo-modules="gizmoModules"
+          @module-prompt="emit('module-prompt', $event)"
           @clear-logs="emit('clear-logs', $event)"
           @focus="emit('focus', $event)"
           @unfocus="emit('unfocus')"

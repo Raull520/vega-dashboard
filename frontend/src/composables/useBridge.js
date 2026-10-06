@@ -51,6 +51,12 @@ export function useBridge() {
   // `gizmo:module` recibido (`{ projectId, state, question?, summary?, error? }`).
   const gizmoModules = reactive({});
 
+  // Objetivos que el bridge resolvió tras un `gizmo:work` por NOMBRE. Cada
+  // entrada es `{ projectId, cwd, name, kind, hasPackageJson, hasGit }` y el
+  // frontend levanta una cámara por cada una. Reemplazamos el array en cada
+  // recepción para que los watchers disparen.
+  const gizmoTargets = ref([]);
+
   // Logs y estado del objetivo virtual de la consola principal (`__main__`).
   // Son atajos de conveniencia sobre los mapas ya existentes.
   const mainLogs = computed(() => logs['__main__'] || []);
@@ -80,6 +86,25 @@ export function useBridge() {
     if (bucket.length > MAX_LOG_LINES) {
       bucket.splice(0, bucket.length - MAX_LOG_LINES);
     }
+  }
+
+  /**
+   * Agrega el eco local de un mensaje que escribió el usuario en el chat. Usa
+   * el mismo bucket de logs del objetivo (`projectId`) y respeta el máximo de
+   * líneas. El stream `user` es una convención del frontend: el bridge nunca lo
+   * emite.
+   */
+  function appendUserMessage(projectId, line) {
+    appendLog({ projectId, stream: 'user', line, ts: Date.now() });
+  }
+
+  /**
+   * Agrega una línea de sistema (ciclo de vida del chat de Gizmo) al mismo
+   * bucket de logs del objetivo. El bridge también emite `stream: 'system'`;
+   * esta puerta permite al frontend anotar sus propios mensajes.
+   */
+  function appendSystemMessage(projectId, line) {
+    appendLog({ projectId, stream: 'system', line, ts: Date.now() });
   }
 
   /** Actualiza el estado de un proyecto. */
@@ -133,9 +158,16 @@ export function useBridge() {
       case 'gizmo:module':
         // Guardamos el último estado del worker de ese módulo. El bridge no
         // reenvía el nombre; el frontend lo reconstruye desde los módulos cargados.
+        // MEZCLAMOS (no reemplazamos): los eventos que solo traen `usage` (y un
+        // `state` sin cambios) no deben borrar `question`/`summary`/`error`.
         if (payload.projectId) {
-          gizmoModules[payload.projectId] = { ...payload };
+          gizmoModules[payload.projectId] = { ...gizmoModules[payload.projectId], ...payload };
         }
+        break;
+      case 'gizmo:targets':
+        // Objetivos resueltos por el bridge (nombre -> carpeta real). El array
+        // se REEMPLAZA para que el watcher de App.vue levante las cámaras.
+        gizmoTargets.value = Array.isArray(payload.targets) ? payload.targets : [];
         break;
       case 'error':
         lastError.value = payload.message || 'Unknown bridge error';
@@ -266,12 +298,16 @@ export function useBridge() {
    * bridge lanza `opencode run --agent gizmo --format json` y continúa la
    * misma sesión en los mensajes siguientes; la respuesta vuelve como `log`
    * con `stream: 'gizmo'` y el `targetId` como `projectId`.
+   *
+   * `attachments` es una lista opcional de `{ name, mime, dataBase64 }`. Si el
+   * `targetId` es el de un módulo, se continúa (o crea) el worker de Gizmo de
+   * ESE módulo.
    */
-  function sendGizmoChat({ targetId, cwd, name, message } = {}) {
+  function sendGizmoChat({ targetId, cwd, name, message, start, attachments } = {}) {
     if (!targetId) {
       return false;
     }
-    return send('gizmo:chat', { targetId, cwd, name, message });
+    return send('gizmo:chat', { targetId, cwd, name, message, start, attachments });
   }
 
   /**
@@ -296,11 +332,13 @@ export function useBridge() {
   }
 
   /**
-   * Pone a trabajar a Gizmo sobre una lista de objetivos. Cada objetivo es
-   * `{ projectId, cwd, name }` y el bridge lanza un worker independiente.
+   * Pone a trabajar a Gizmo a partir de NOMBRES de módulo (los que el usuario
+   * elige en las opciones del chat). El bridge resuelve cada nombre contra la
+   * ruta base, arranca un worker en paralelo por módulo y responde con
+   * `gizmo:targets` para que el frontend levante las cámaras.
    */
-  function startGizmoWork(targets) {
-    return send('gizmo:work', { targets });
+  function startGizmoWorkByName(names, cwd) {
+    return send('gizmo:work', { names, cwd });
   }
 
   /** Responde una pregunta pendiente de un worker de Gizmo y continúa su sesión. */
@@ -343,6 +381,7 @@ export function useBridge() {
     mainLogs,
     mainStatus,
     gizmoModules,
+    gizmoTargets,
     scan,
     fetchGizmoTasks,
     start,
@@ -352,9 +391,12 @@ export function useBridge() {
     sendGizmoChat,
     setConcurrency,
     clearLogs,
-    startGizmoWork,
+    startGizmoWorkByName,
+    appendUserMessage,
+    appendSystemMessage,
     answerGizmo,
     stopGizmo,
+    MAX_LOG_LINES,
     disconnect
   };
 }

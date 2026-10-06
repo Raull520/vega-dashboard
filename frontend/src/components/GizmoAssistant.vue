@@ -4,16 +4,15 @@
  * ---------------------------------------------------------------------------
  * Responsabilidad: mostrar un botón flotante y arrastrable con el avatar de
  * Gizmo. El botón muestra la cantidad de tareas pendientes de Acme y, al
- * hacer click (sin arrastrar), abre un panel con el desglose por entorno y
- * módulo.
+ * hacer click (sin arrastrar), alterna (comprime/estira) la consola principal
+ * con el objetivo Gizmo.
  *
  * El componente NO conoce el bridge: recibe una función `fetchTasks` que le
  * devuelve el resumen. Así se mantiene desacoplado y testeable.
  *
  * Arrastre con eventos de puntero, por lo que funciona con mouse y con touch.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import GizmoWork from './GizmoWork.vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 const props = defineProps({
   // Función que consulta el resumen de tareas de Gizmo (requerida).
@@ -21,33 +20,27 @@ const props = defineProps({
     type: Function,
     required: true
   },
-  // Mapa projectId -> último estado de trabajo de Gizmo (informativo).
-  gizmoModules: {
-    type: Object,
-    default: () => ({})
-  },
-  // Lista de trabajos de Gizmo listos para mostrar (`{ projectId, name, state... }`).
-  workItems: {
-    type: Array,
-    default: () => []
-  },
-  // ¿Hay conexión con el bridge? Habilita el botón de poner a trabajar.
+  // ¿Hay conexión con el bridge? (informativo para el estado del botón).
   connected: {
+    type: Boolean,
+    default: false
+  },
+  // ¿Está abierto el panel flotante de chat? Lo controla el padre (App).
+  open: {
     type: Boolean,
     default: false
   }
 });
 
-const emit = defineEmits(['work', 'answer', 'stop']);
+const emit = defineEmits(['toggle-console']);
 
 // Clave de localStorage donde se guarda la posición del botón.
 const POS_KEY = 'vega:gizmoPos';
 // Umbral en píxeles a partir del cual consideramos que hubo arrastre.
 const DRAG_THRESHOLD = 4;
-// Ancho del panel en píxeles (coincide con la clase w-80 de Tailwind).
-const PANEL_WIDTH = 320;
-// Separación entre el botón y el panel.
-const PANEL_GAP = 12;
+// Tamaño del botón y margen contra el borde de la ventana.
+const BUTTON_SIZE = 64;
+const EDGE_MARGIN = 16;
 
 /** Posición por defecto: esquina inferior derecha de la ventana. */
 function defaultPos() {
@@ -82,41 +75,30 @@ function loadPos() {
   return defaultPos();
 }
 
+/** Tamaño actual de la ventana (con respaldo si no hay `window`). */
+function readViewport() {
+  if (typeof window === 'undefined') {
+    return { w: 1280, h: 800 };
+  }
+  return { w: window.innerWidth, h: window.innerHeight };
+}
+
 const pos = ref(clampPos(loadPos()));
-const open = ref(false);
+// Tamaño de la ventana; se actualiza al redimensionar y alimenta el panel.
+const viewport = ref(readViewport());
+// Resumen de tareas: solo se usa para la insignia (total / FAILED_TESTING).
 const data = ref(null);
-const loading = ref(false);
-const error = ref(null);
-// ¿Está desplegada la sección "Trabajar tareas" dentro del panel?
-const showWork = ref(false);
-
-// Cantidad de trabajos activos (en cola, trabajando o esperando decisión).
-const activeWorkCount = computed(
-  () => props.workItems.filter((item) => ['queued', 'working', 'awaiting'].includes(item.state)).length
-);
-
-// Elemento del panel y su alto medido, para anclarlo arriba o abajo del botón.
-const panelRef = ref(null);
-const panelHeight = ref(360);
 
 // Estado interno del arrastre (no reactivo).
 let dragState = null;
 
-/** Consulta las tareas y guarda el resultado o el error. */
+/** Consulta las tareas y guarda el resumen (best-effort). */
 async function refresh() {
-  loading.value = true;
-  error.value = null;
   try {
     const res = await props.fetchTasks();
-    data.value = res || null;
-    if (!res?.ok) {
-      error.value = res?.error || 'No se pudo consultar Gizmo';
-    }
-  } catch (err) {
+    data.value = res?.ok ? res : null;
+  } catch {
     data.value = null;
-    error.value = err?.message || 'No se pudo consultar Gizmo';
-  } finally {
-    loading.value = false;
   }
 }
 
@@ -128,6 +110,47 @@ function persistPos() {
     // Persistencia best-effort.
   }
 }
+
+/** Pega el botón a la esquina MÁS CERCANA (margen fijo) al abrir el panel. */
+function snapToNearestCorner() {
+  const vp = viewport.value;
+  const centerX = pos.value.x + BUTTON_SIZE / 2;
+  const centerY = pos.value.y + BUTTON_SIZE / 2;
+  const x = centerX < vp.w / 2 ? EDGE_MARGIN : vp.w - BUTTON_SIZE - EDGE_MARGIN;
+  const y = centerY < vp.h / 2 ? EDGE_MARGIN : vp.h - BUTTON_SIZE - EDGE_MARGIN;
+  pos.value = clampPos({ x, y });
+  persistPos();
+}
+
+// Al abrir el panel, pegamos el botón a la esquina más cercana.
+watch(
+  () => props.open,
+  (open) => {
+    if (open) {
+      snapToNearestCorner();
+    }
+  }
+);
+
+// Alto de la barra de control superior: el panel no la tapa.
+const TOP_BAR_OFFSET = 72;
+
+// El panel flotante ocupa TODO el ancho disponible (con un margen a los
+// costados) y se ancla arriba o abajo del botón, llenando el alto restante sin
+// taparlo. Así el compositor tiene espacio de sobra para escribir.
+const panelStyle = computed(() => {
+  const vp = viewport.value;
+  const width = Math.max(vp.w - 2 * EDGE_MARGIN, 280);
+  const isBottom = pos.value.y + BUTTON_SIZE / 2 > vp.h / 2;
+  const top = isBottom ? TOP_BAR_OFFSET : pos.value.y + BUTTON_SIZE + EDGE_MARGIN;
+  const bottom = isBottom ? vp.h - pos.value.y + EDGE_MARGIN : EDGE_MARGIN;
+  return {
+    left: `${EDGE_MARGIN}px`,
+    width: `${width}px`,
+    top: `${top}px`,
+    bottom: `${bottom}px`
+  };
+});
 
 /** Inicia el arrastre: recuerda el puntero y la posición de origen. */
 function onPointerDown(event) {
@@ -162,7 +185,7 @@ function onPointerMove(event) {
   }
 }
 
-/** Termina el arrastre: si no hubo movimiento, alterna el panel. */
+/** Termina el arrastre: si no hubo movimiento, alterna la consola. */
 function onPointerUp(event) {
   if (!dragState || event.pointerId !== dragState.pointerId) {
     return;
@@ -170,70 +193,21 @@ function onPointerUp(event) {
   const wasDrag = dragState.dragging;
   dragState = null;
   if (!wasDrag) {
-    open.value = !open.value;
+    emit('toggle-console');
   }
   persistPos();
 }
 
-/** Cancela el arrastre (ej. pérdida del puntero) sin alternar el panel. */
+/** Cancela el arrastre (ej. pérdida del puntero) sin alternar la consola. */
 function onPointerCancel() {
   dragState = null;
   persistPos();
 }
 
-/** Reacota el botón cuando cambia el tamaño de la ventana. */
+/** Reacota el botón y el panel cuando cambia el tamaño de la ventana. */
 function onResize() {
+  viewport.value = readViewport();
   pos.value = clampPos(pos.value);
-}
-
-// Al abrir el panel, medimos su alto real para ubicarlo arriba o abajo.
-watch(open, async (isOpen) => {
-  if (isOpen) {
-    await nextTick();
-    if (panelRef.value) {
-      panelHeight.value = panelRef.value.offsetHeight;
-    }
-  }
-});
-
-// Al desplegar/plegar la sección de trabajo, el panel cambia de alto: lo
-// volvemos a medir para que siga quedando bien anclado en la pantalla.
-watch(showWork, async () => {
-  await nextTick();
-  if (panelRef.value) {
-    panelHeight.value = panelRef.value.offsetHeight;
-  }
-});
-
-/** Estilo del panel: arriba del botón si hay lugar, si no abajo; `left` acotado. */
-const panelStyle = computed(() => {
-  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1000;
-
-  const above = pos.value.y - panelHeight.value - PANEL_GAP;
-  const below = pos.value.y + 64 + PANEL_GAP;
-  const top = above >= 8
-    ? above
-    : Math.min(below, Math.max(viewportHeight - panelHeight.value - 8, 8));
-
-  const left = Math.min(
-    Math.max(pos.value.x + 32 - PANEL_WIDTH / 2, 8),
-    Math.max(viewportWidth - PANEL_WIDTH - 8, 8)
-  );
-
-  return {
-    left: `${left}px`,
-    top: `${Math.max(top, 8)}px`,
-    width: `${PANEL_WIDTH}px`
-  };
-});
-
-/** Formatea el instante de actualización como HH:MM. */
-function formatTime(timestamp) {
-  if (!timestamp) {
-    return '';
-  }
-  return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 onMounted(() => {
@@ -247,13 +221,41 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <!-- Panel flotante de chat anclado junto al botón (solo cuando está abierto).
+       Crece hacia adentro de la ventana para no tapar el botón. -->
+  <section
+    v-if="open"
+    class="fixed z-40 flex flex-col overflow-hidden rounded-xl border border-sky/60 bg-white shadow-2xl"
+    :style="panelStyle"
+    role="dialog"
+    aria-label="Chat de Gizmo"
+  >
+    <header class="flex shrink-0 items-center gap-2 border-b border-sky/50 px-3 py-2">
+      <img src="/gizmo.png" alt="Gizmo" class="h-7 w-7 object-contain" draggable="false" />
+      <span class="flex-1 text-sm font-semibold text-night">Gizmo</span>
+      <button
+        type="button"
+        class="rounded-md p-1 text-steel transition hover:bg-ice hover:text-navy"
+        title="Cerrar el chat de Gizmo"
+        aria-label="Cerrar el chat de Gizmo"
+        @click="emit('toggle-console')"
+      >
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+    </header>
+    <!-- Cuerpo del panel: lo aporta el padre (MainConsole). -->
+    <div class="min-h-0 flex-1 overflow-hidden">
+      <slot />
+    </div>
+  </section>
+
   <!-- Botón flotante arrastrable con el avatar de Gizmo. -->
   <button
     type="button"
     class="fixed z-50 flex h-16 w-16 touch-none select-none items-center justify-center rounded-full border border-sky/70 bg-white shadow-lg transition hover:bg-ice active:scale-[0.97]"
     :style="{ left: `${pos.x}px`, top: `${pos.y}px` }"
-    title="Tareas pendientes de Gizmo"
-    aria-label="Abrir el panel de tareas pendientes de Gizmo"
+    title="Abrir o cerrar el chat de Gizmo"
+    aria-label="Abrir o cerrar el chat de Gizmo"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -269,135 +271,4 @@ onBeforeUnmount(() => {
       {{ data.total }}
     </span>
   </button>
-
-  <!-- Panel de detalle, anclado cerca del botón. -->
-  <div
-    v-if="open"
-    ref="panelRef"
-    class="fixed z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-sky/70 bg-white shadow-xl"
-    :style="panelStyle"
-  >
-    <!-- Encabezado. -->
-    <header class="flex items-center justify-between border-b border-sky/60 px-3 py-2">
-      <div class="flex items-center gap-2">
-        <img src="/gizmo.png" alt="" class="h-5 w-5 object-contain" aria-hidden="true" />
-        <h2 class="text-sm font-bold text-night">Gizmo</h2>
-      </div>
-      <button
-        type="button"
-        class="rounded-md p-1 text-steel transition hover:bg-ice/60 hover:text-navy"
-        title="Cerrar"
-        aria-label="Cerrar el panel de Gizmo"
-        @click="open = false"
-      >
-        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-      </button>
-    </header>
-
-    <div class="space-y-3 px-3 py-3">
-      <!-- Línea principal con el total. -->
-      <p v-if="loading && !data" class="text-xs text-steel">Consultando tareas...</p>
-      <p v-else-if="data?.ok" class="text-sm font-semibold text-night">
-        <template v-if="data.total > 0">Te faltan {{ data.total }} tareas</template>
-        <template v-else>No tienes tareas pendientes</template>
-      </p>
-
-      <!-- Error general (sin datos). -->
-      <p v-if="error" class="flex items-start gap-2 text-xs text-red-700">
-        <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
-        <span>{{ error }}</span>
-      </p>
-
-      <!-- Desglose por entorno. -->
-      <div v-if="data?.environments?.length" class="space-y-3">
-        <section
-          v-for="env in data.environments"
-          :key="env.name"
-          class="rounded-lg border border-sky/60 bg-mist p-2.5"
-        >
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-bold uppercase tracking-wide text-navy">{{ env.name }}</span>
-            <span
-              v-if="env.ok"
-              class="rounded-full bg-ice/70 px-2 py-0.5 text-[11px] font-semibold text-navy"
-            >
-              {{ env.count }}
-            </span>
-          </div>
-
-          <!-- Entorno con error. -->
-          <p v-if="!env.ok" class="mt-1.5 text-xs text-red-700">{{ env.error }}</p>
-
-          <template v-else>
-            <span
-              v-if="env.failedTesting > 0"
-              class="mt-1.5 inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700"
-            >
-              <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
-              FAILED_TESTING {{ env.failedTesting }}
-            </span>
-
-            <ul v-if="env.modules?.length" class="mt-2 space-y-1">
-              <li
-                v-for="module in env.modules"
-                :key="module.name"
-                class="flex items-center justify-between gap-2 text-xs text-night"
-              >
-                <span class="min-w-0 truncate">{{ module.name }}</span>
-                <span class="shrink-0 font-semibold text-steel">{{ module.count }}</span>
-              </li>
-            </ul>
-          </template>
-        </section>
-      </div>
-
-      <!-- Botón principal para poner módulos a trabajar con Gizmo. -->
-      <button
-        type="button"
-        class="flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold transition"
-        :class="showWork
-          ? 'border-mid bg-mid text-white'
-          : 'border-navy bg-navy text-white hover:border-mid hover:bg-mid'"
-        :aria-expanded="showWork"
-        @click="showWork = !showWork"
-      >
-        <i class="fa-solid fa-briefcase" aria-hidden="true"></i>
-        Trabajar tareas
-        <span
-          v-if="activeWorkCount > 0"
-          class="rounded-full bg-white/25 px-1.5 py-0.5 text-[10px] font-bold"
-        >
-          {{ activeWorkCount }}
-        </span>
-      </button>
-
-      <!-- Sección de trabajo: elegir módulos y seguir su progreso. -->
-      <GizmoWork
-        v-if="showWork"
-        :data="data"
-        :work-items="workItems"
-        :connected="connected"
-        @work="emit('work', $event)"
-        @answer="emit('answer', $event)"
-        @stop="emit('stop', $event)"
-      />
-    </div>
-
-    <!-- Pie: hora de actualización + botón de refresco. -->
-    <footer class="flex items-center justify-between border-t border-sky/60 px-3 py-2">
-      <span class="text-[11px] text-steel">
-        <template v-if="data?.generatedAt">Actualizado {{ formatTime(data.generatedAt) }}</template>
-      </span>
-      <button
-        type="button"
-        class="rounded-md p-1 text-steel transition hover:bg-ice/60 hover:text-navy"
-        title="Actualizar tareas"
-        aria-label="Actualizar las tareas de Gizmo"
-        :disabled="loading"
-        @click="refresh"
-      >
-        <i class="fa-solid fa-arrows-rotate" :class="{ 'animate-spin': loading }" aria-hidden="true"></i>
-      </button>
-    </footer>
-  </div>
 </template>

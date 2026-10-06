@@ -131,11 +131,11 @@ function summarizeEnvironment(name, results) {
  * Consulta un entorno y devuelve su resumen o su estado de error. Nunca lanza:
  * un entorno que falla no debe tumbar al otro.
  */
-async function fetchEnvironment(environment) {
+async function fetchEnvironmentResults(environment) {
   const { name, url, token } = environment;
 
   if (!url || !token) {
-    return { name, ok: false, error: 'Configuración incompleta' };
+    return { name, ok: false, error: 'Configuración incompleta', tasks: [] };
   }
 
   try {
@@ -149,15 +149,44 @@ async function fetchEnvironment(environment) {
     });
 
     if (!response.ok) {
-      return { name, ok: false, error: `HTTP ${response.status}` };
+      return { name, ok: false, error: `HTTP ${response.status}`, tasks: [] };
     }
 
     const payload = await response.json();
     const results = Array.isArray(payload?.results) ? payload.results : [];
-    return summarizeEnvironment(name, results);
+    return { name, ok: true, tasks: results };
   } catch (err) {
-    return { name, ok: false, error: err?.message || 'Error de red' };
+    return { name, ok: false, error: err?.message || 'Error de red', tasks: [] };
   }
+}
+
+async function fetchEnvironment(environment) {
+  const result = await fetchEnvironmentResults(environment);
+  if (!result.ok) {
+    return { name: result.name, ok: false, error: result.error };
+  }
+  return summarizeEnvironment(result.name, result.tasks);
+}
+
+/**
+ * Consulta las tareas CRUDAS (sin agrupar) de ambos entornos. Es para uso
+ * interno del bridge: permite pasarle a cada worker las tareas de SU módulo sin
+ * que el agente las vuelva a buscar (ahorra un proceso por módulo).
+ */
+export async function fetchGizmoTasksDetailed() {
+  let environmentsConfig;
+  try {
+    environmentsConfig = await resolveEnvironments();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || 'No se pudo resolver la configuración de Gizmo',
+      environments: []
+    };
+  }
+
+  const environments = await Promise.all(environmentsConfig.map(fetchEnvironmentResults));
+  return { ok: true, environments };
 }
 
 /**

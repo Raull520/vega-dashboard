@@ -117,17 +117,24 @@ export function spawnCommand({ command, args = [], cwd, env } = {}) {
     stdio: ['pipe', 'pipe', 'pipe']
   };
 
+  let child;
   if (IS_WINDOWS) {
     const comspec = process.env.ComSpec || process.env.comspec || 'cmd.exe';
     const commandLine = buildWindowsCommandLine(command, args);
-    return spawn(comspec, ['/d', '/s', '/c', `"${commandLine}"`], {
+    child = spawn(comspec, ['/d', '/s', '/c', `"${commandLine}"`], {
       ...options,
       // Node no debe re-entrecomillar: la línea ya viene armada.
       windowsVerbatimArguments: true
     });
+  } else {
+    child = spawn(command, args, options);
   }
 
-  return spawn(command, args, options);
+  // `opencode run` es no interactivo y NO lee stdin. Si lo dejamos abierto (es
+  // un pipe), el proceso se queda esperando entrada para siempre y nunca
+  // termina: el turno jamás sale de `working`. Cerramos stdin para que avance.
+  child.stdin?.end();
+  return child;
 }
 
 export default spawnCommand;

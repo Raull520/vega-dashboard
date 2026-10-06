@@ -52,6 +52,8 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
   if (gizmoManager) {
     gizmoManager.on('module', (payload) => broadcast('gizmo:module', payload));
     gizmoManager.on('log', (payload) => broadcast('log', payload));
+    // Targets resueltos: el frontend levanta una cámara por módulo.
+    gizmoManager.on('targets', (payload) => broadcast('gizmo:targets', payload));
   }
 
   /** Procesa un mensaje entrante del frontend. */
@@ -100,7 +102,16 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
           safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
           break;
         }
-        gizmoManager.start(payload.targets || []);
+        // Dos formas: `targets` ya resueltos, o `names` + `cwd` para que el
+        // bridge los resuelva contra la ruta base (y avise los `gizmo:targets`).
+        if (Array.isArray(payload.names) && payload.names.length > 0) {
+          const result = await gizmoManager.startByName(payload.names, payload.cwd);
+          if (!result.ok) {
+            safeSend(socket, 'error', { message: result.error });
+          }
+        } else {
+          gizmoManager.start(payload.targets || []);
+        }
         break;
       }
       // Envía un mensaje de chat a Gizmo (asistente interactivo). Reusa la
@@ -110,7 +121,7 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
           safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
           break;
         }
-        const result = gizmoManager.chat(payload.targetId, payload);
+        const result = await gizmoManager.chat(payload.targetId, payload);
         if (!result.ok) {
           safeSend(socket, 'error', { message: result.error });
         }

@@ -1,10 +1,9 @@
 # Vega Dashboard
 
 Centro de operaciones local para **escanear carpetas de proyectos**, cargar los
-que elijas como módulos y **ver la consola en vivo** de cada uno mientras les
-enviás instrucciones a **OpenCode** desde una interfaz clara con consolas estilo
-terminal. Las respuestas de OpenCode aparecen en vivo en la consola de cada
-módulo.
+que elijas como módulos y **ver la conversación en vivo** de cada uno mientras
+les enviás instrucciones a **OpenCode** desde una interfaz clara. Las respuestas
+de OpenCode aparecen en vivo, en formato chat, en la consola de cada módulo.
 
 El proyecto tiene dos aplicaciones hermanas:
 
@@ -71,35 +70,41 @@ La salida queda en `frontend/dist/`.
 2. Se abre el **selector de módulos** con los proyectos detectados. Buscá por
    nombre, marcá los que quieras cargar y hacé clic en **Cargar N módulos**.
 3. Cada módulo cargado aparece como una **cámara** en la **grilla central**, con
-   su nombre, su `kind`, su estado y su **consola de salida en vivo**. La
+   su nombre, su `kind`, su **consumo de tokens/costo** (solo números), su
+   **conversación en vivo** (formato chat, igual que el chat de Gizmo) y su barra
+   de comando **con adjuntos**. La
    **barra lateral izquierda** lista todos los módulos: al hacer clic en uno, la
    grilla lo trae a la vista. La barra se puede **colapsar** a un riel angosto
    con su botón de chevron y **expandir** otra vez. Cada tarjeta tiene un botón
-   **Trabajar solo este módulo** que la muestra a pantalla completa mientras el
-   resto sigue corriendo en segundo plano (y **Volver a la grilla** para
-   restaurar).
-4. Para enviar una instrucción a un módulo, escribila en la **barra de comando**
-   de su tarjeta y presioná **Enviar**. El bridge ejecuta `opencode run` y la
-   salida aparece en la consola de esa cámara. No hace falta activar nada: la
-   activación es automática.
-5. Usá la **Consola principal** (anclada al pie de la ventana, plegable) para
-   chatear con el **Orquestador (gentle-ai)**, chatear con **Gizmo (asistente)**
-   o enviar una instrucción a un **módulo cargado**. El panel muestra la
-   **conversación/estado del objetivo seleccionado**. **Gizmo (asistente)** es un
+   para **abrir el proyecto en una pestaña** (`http://localhost/<carpeta>/`), su
+   botón **Trabajar solo este módulo** (a pantalla completa mientras el resto
+   sigue en segundo plano; **Volver a la grilla** para restaurar) y el de limpiar.
+4. Para hablarle a un módulo, escribí en la **barra de comando** de su tarjeta
+   (podés adjuntar imágenes) y presioná **Enviar**: le habla a la **sesión de
+   Gizmo de ESE módulo** y ves la respuesta como chat. No hace falta activar
+   nada: la activación es automática.
+5. Usá la **Consola** (dentro del panel flotante que abre el botón de Gizmo;
+   ya no está anclada al pie) para chatear con **Gizmo (asistente)** —el
+   **default**—, con el **Orquestador (gentle-ai)** o para enviar una instrucción
+   a un **módulo cargado**. El panel muestra la **conversación/estado del
+   objetivo seleccionado**. **Gizmo (asistente)** es un
    chat con el agente `gizmo` (consultar tareas pendientes, listar módulos,
    preguntar sobre cuál trabajar, etc.): cada mensaje continúa la misma
    conversación. Escribí o pegá el texto, adjuntá imágenes si querés (botón
    **Adjuntar** o pegado desde el portapapeles; **Gizmo todavía no soporta
    adjuntos**) y elegí el objetivo con el selector o con **Tab**. **Enter**
    envía; **Shift+Enter** agrega un salto de línea.
-6. Usá el **botón flotante de Gizmo** para ver sus tareas pendientes. Se puede
-   **arrastrar** con el mouse o con el dedo y recuerda su posición. Al hacerle
-   **click** (sin arrastrar) se abre un panel con el total, el **desglose por
-   entorno** (DEMO / APP) y por módulo, la hora de actualización y un **botón de
-   refresco**. Desde ese panel, el botón **Trabajar tareas** permite elegir los
-   módulos con tareas pendientes y poner a Gizmo a trabajar sobre todos ellos
-   **en paralelo y en segundo plano**; cuando Gizmo necesita una decisión, la
-   pregunta aparece en la fila del módulo y se responde ahí mismo.
+6. Usá el **botón flotante de Gizmo** para abrir/cerrar su panel de chat
+   (cerrarlo **no reinicia la sesión**). Sobre el botón se ve la **insignia** con
+   el total de tareas pendientes y se puede **arrastrar** con mouse o dedo
+   (recuerda su posición). Al abrir el panel, arriba aparecen **las opciones por
+   defecto en base a las tareas**: los módulos con tareas pendientes como **chips
+   seleccionables**. Elegí uno o varios y presioná **Trabajar (N)**; el bridge
+   matchea esos nombres con las carpetas reales de tu ruta base y lanza **un
+   worker por módulo, en paralelo y en segundo plano**, con **una cámara por
+   módulo** en la grilla. Gizmo además **resume las tareas** en la conversación.
+   Cuando un worker necesita una decisión, la pregunta aparece en la franja del
+   chat y se responde ahí.
 
 ### Detección de proyectos
 
@@ -212,8 +217,8 @@ Streams posibles: `stdout`, `stderr`, `gentle`, `gizmo`. Estados de Gizmo:
 | `agent:prompt`    | `{ projectId, cwd, message, agent?, attachments? }` | Lanza `opencode run` (objetivo + adjuntos) |
 | `set:concurrency` | `{ max }`                          | Cambia el límite de concurrencia (0 = ∞)  |
 | `scan:request`    | `{ basePath }`                     | Pide un escaneo por WebSocket             |
-| `gizmo:work`      | `{ targets: [{ projectId, cwd, name }] }` | Pone a trabajar a Gizmo en varios módulos |
-| `gizmo:chat`      | `{ targetId, cwd, name, message }` | Envía un mensaje de chat a Gizmo (continúa la sesión) |
+| `gizmo:work`      | `{ targets: [{ projectId, cwd, name }] }` | Pone a trabajar a Gizmo en varios módulos (legado) |
+| `gizmo:chat`      | `{ targetId, cwd, name, message, start? }` | Envía un mensaje de chat a Gizmo (continúa la sesión) |
 | `gizmo:answer`    | `{ projectId, answer }`            | Responde una pregunta y continúa la sesión |
 | `gizmo:stop`      | `{ projectId }`                    | Detiene el worker de Gizmo de un módulo   |
 
@@ -236,14 +241,23 @@ Gizmo).
   y stream `gizmo`.
 - La salida se emite línea por línea. Toda línea que mencione `gentle-ai` se
   emite con `stream: "gentle"` y pone el proyecto en `gentle-running`.
-- El flujo **Trabajar tareas** lanza el agente `gizmo` con `opencode run --agent
-  gizmo --format json` y **un proceso por turno**. Como no hay interfaz
-  interactiva, Gizmo cierra cada turno con los marcadores `[[VEGA_QUESTION]]` /
-  `[[/VEGA_QUESTION]]` (pide una decisión) o `[[VEGA_DONE]]` / `[[/VEGA_DONE]]`
-  (terminó); el bridge retoma la **misma sesión** con `--session <id>` al
-  responder.
+- El flujo **Trabajar tareas** (elegido desde el chat de Gizmo) lanza el agente
+  `gizmo` con `opencode run --agent gizmo --format json` y **un proceso por
+  turno**. Como no hay interfaz interactiva, Gizmo cierra cada turno con los
+  marcadores `[[VEGA_QUESTION]]` / `[[/VEGA_QUESTION]]` (pide una decisión),
+  `[[VEGA_DONE]]` / `[[/VEGA_DONE]]` (terminó) o `[[VEGA_WORK]]` /
+  `[[/VEGA_WORK]]` (arrancá workers para esos módulos, solo en el chat); el
+  bridge retoma la **misma sesión** con `--session <id>` al responder.
+- La consola de Gizmo usa `stream: "system"` para el ciclo de vida de los workers
+  y `stream: "debug"` para los logs internos de opencode (ocultos por defecto).
+  El eco local del mensaje del usuario usa `stream: "user"` (solo frontend).
+- Los workers de Gizmo se resuelven contra las **carpetas reales** bajo la ruta
+  base (match normalizado); si un nombre no coincide, se avisa sin inventar ruta.
 - El límite de concurrencia por defecto es **sin límite** (`0`); se puede fijar
   al arrancar el bridge con la variable de entorno `MAX_CONCURRENCY`.
+- `spawnCommand.js` cierra el **stdin** del proceso hijo (`child.stdin.end()`).
+  `opencode run` no lee stdin; dejarlo abierto (pipe) lo colgaba esperando
+  entrada para siempre (`working` eterno → "Gizmo is busy").
 - CORS está habilitado en el bridge; el frontend deduce el host del bridge a
   partir de `window.location.hostname`.
 
@@ -270,7 +284,7 @@ vega-dashboard/
 │     ├─ main.js
 │     ├─ style.css
 │     ├─ composables/useBridge.js
-│     └─ components/         # ControlBar, ModuleSidebar, ModulePicker, CameraGrid, CameraCard, MainConsole, ConsoleDrawer, CommandInput, StatusBadge, GizmoAssistant, GizmoWork
+│     └─ components/         # ControlBar, ModuleSidebar, ModulePicker, CameraGrid, CameraCard, MainConsole, ConsoleDrawer, CommandInput, StatusBadge, GizmoAssistant, ChatConversation
 ├─ package.json
 ├─ AGENTS.md
 └─ README.md

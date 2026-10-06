@@ -2,24 +2,26 @@
 /**
  * MainConsole.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: consola principal a nivel de workspace, anclada al PIE de
- * la ventana y plegable. Permite escribir o pegar una instrucción (con imágenes
- * adjuntas) y enviarla al objetivo elegido:
+ * Responsabilidad: ser el CONTENIDO del panel flotante de chat (lo monta
+ * `GizmoAssistant` en su slot). Muestra la conversación/terminal del objetivo
+ * elegido y permite escribir o pegar una instrucción (con imágenes adjuntas):
  *  - "Orquestador (gentle-ai)" (valor `__main__`): chatea en este panel.
  *  - "Gizmo (asistente)" (valor `__gizmo__`): chatea en este panel.
  *  - Un módulo: envía la instrucción a la consola de ese módulo.
  *
- * Plegada muestra solo una barra de composición compacta; desplegada revela el
- * panel de conversación/terminal del objetivo ACTUALMENTE seleccionado por
- * encima de la barra. Esto libera alto para la vista del módulo.
+ * Es una columna flexible: cabecera compacta arriba, área de conversación que
+ * crece y compositor fijo al pie. Abrir/cerrar el panel es tarea del botón
+ * flotante de Gizmo, no de este componente.
  *
  * Atajos de teclado:
  *  - Enter: envía.
  *  - Shift+Enter: inserta un salto de línea.
  *  - Tab: cambia de objetivo.
  */
-import { computed, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import ConsoleDrawer from './ConsoleDrawer.vue';
+import ChatConversation from './ChatConversation.vue';
+import GizmoTaskPicker from './GizmoTaskPicker.vue';
 
 // Objetivo virtual del orquestador gentle-ai (debe coincidir con el bridge).
 const MAIN_TARGET = '__main__';
@@ -49,21 +51,53 @@ const props = defineProps({
   connected: {
     type: Boolean,
     default: false
+  },
+  // Objetivo seleccionado (id de proyecto o un objetivo virtual). Controlado
+  // por el padre vía `update:target`.
+  target: {
+    type: String,
+    default: '__main__'
+  },
+  // Workers de Gizmo en curso (franja compacta del chat de Gizmo).
+  workItems: {
+    type: Array,
+    default: () => []
+  },
+  // Estado de los workers de Gizmo por objetivo (`gizmoModules` del bridge).
+  // Se usa para saber si el chat de Gizmo está ocupado.
+  gizmoModules: {
+    type: Object,
+    default: () => ({})
+  },
+  // Función que consulta las tareas pendientes. Si viene, el selector de
+  // módulos con tareas se muestra dentro del chat de Gizmo.
+  fetchTasks: {
+    type: Function,
+    default: null
   }
 });
 
-const emit = defineEmits(['send', 'clear-logs']);
+const emit = defineEmits([
+  'send',
+  'clear-logs',
+  'update:target',
+  'answer',
+  'stop',
+  'work'
+]);
 
 // Texto del campo multilínea.
 const text = ref('');
-// Objetivo seleccionado (id de proyecto o un objetivo virtual).
-const target = ref(MAIN_TARGET);
+// Objetivo seleccionado (id de proyecto o un objetivo virtual). Es un
+// computed con setter para que el padre sea el dueño del estado.
+const target = computed({
+  get: () => props.target,
+  set: (value) => emit('update:target', value)
+});
 // Adjuntos ya leídos a base64 y listos para enviar.
 const attachments = ref([]);
 // Mensaje corto de estado ("→ Enviado a ...").
 const notice = ref('');
-// Panel de conversación plegado/desplegado (arranca desplegado).
-const collapsed = ref(false);
 // Referencias al input de archivos y al textarea.
 const fileInput = ref(null);
 const textarea = ref(null);
@@ -90,6 +124,10 @@ const currentTarget = computed(
 const isMainTarget = computed(() => target.value === MAIN_TARGET);
 const isGizmoTarget = computed(() => target.value === GIZMO_TARGET);
 
+// Estado del worker de chat de Gizmo y si está ocupado (un turno puede tardar).
+const gizmoState = computed(() => props.gizmoModules?.[GIZMO_TARGET]?.state);
+const gizmoBusy = computed(() => gizmoState.value === 'working' || gizmoState.value === 'queued');
+
 // Logs y estado del objetivo ACTUALMENTE seleccionado. Así el panel muestra la
 // conversación/terminal del objetivo elegido, no siempre la del orquestador.
 const currentLogs = computed(() => props.logs[target.value] || []);
@@ -106,8 +144,21 @@ watch(
   }
 );
 
-// Etiqueta legible del estado del objetivo actual.
+// Etiqueta legible del estado del objetivo actual. Con el objetivo Gizmo el
+// estado sale del worker de chat (`gizmoModules['__gizmo__'].state`), no de
+// `statuses['__gizmo__']`.
+const GIZMO_STATE_LABELS = {
+  queued: 'en cola',
+  working: 'trabajando',
+  awaiting: 'esperando',
+  done: 'listo',
+  error: 'error'
+};
+
 const currentStatusLabel = computed(() => {
+  if (isGizmoTarget.value) {
+    return GIZMO_STATE_LABELS[gizmoState.value] || 'inactivo';
+  }
   const MAP = {
     active: 'activo',
     'gentle-running': 'trabajando',
@@ -119,8 +170,10 @@ const currentStatusLabel = computed(() => {
 });
 
 /** ¿El objetivo actual está trabajando ahora? (para resaltar el estado). */
-const currentBusy = computed(
-  () => currentStatus.value === 'gentle-running' || currentStatus.value === 'active'
+const currentBusy = computed(() =>
+  isGizmoTarget.value
+    ? gizmoBusy.value
+    : currentStatus.value === 'gentle-running' || currentStatus.value === 'active'
 );
 
 /** Cambia al siguiente objetivo (usado por Tab). */
@@ -245,6 +298,12 @@ function submit() {
     notice.value = 'El bridge no está conectado.';
     return;
   }
+  // Mientras el chat de Gizmo está ocupado no disparamos un turno condenado:
+  // avisamos y esperamos a que termine.
+  if (isGizmoTarget.value && gizmoBusy.value) {
+    notice.value = 'Gizmo está trabajando…';
+    return;
+  }
 
   const option = currentTarget.value;
   // Los objetivos virtuales (`__main__` y `__gizmo__`) corren en la raíz del
@@ -274,15 +333,99 @@ function submit() {
   text.value = '';
   clearAttachments();
 }
+
+// ---------------------------------------------------------------------------
+// Franja compacta de workers de Gizmo (solo visible con el objetivo Gizmo).
+// Reutiliza las etiquetas y colores de estado del antiguo GizmoWork.vue.
+// ---------------------------------------------------------------------------
+
+// Texto de cada estado del worker, en español.
+const STATE_LABELS = {
+  queued: 'En cola',
+  working: 'Trabajando',
+  awaiting: 'Esperando tu decisión',
+  done: 'Listo',
+  error: 'Error'
+};
+
+// Clases de color por estado. El rojo se reserva SOLO para el error.
+const STATE_CLASSES = {
+  queued: 'bg-ice/70 text-navy',
+  working: 'bg-ice text-navy',
+  awaiting: 'bg-steel/20 text-navy',
+  done: 'bg-mist text-mid border border-sky/60',
+  error: 'bg-red-100 text-red-700'
+};
+
+// Respuestas escritas para cada worker que espera una decisión.
+const answers = reactive({});
+// Workers "terminados" que el usuario ya pasó de largo (se ocultan localmente).
+const dismissedWorkIds = ref(new Set());
+
+// Filas visibles: ocultamos los "Listo" que el usuario ya pasó a otro.
+const visibleWorkItems = computed(() =>
+  props.workItems.filter(
+    (item) => !(item.state === 'done' && dismissedWorkIds.value.has(item.projectId))
+  )
+);
+
+// Si un worker termina, guardamos su id como descartable; si vuelve a estar
+// activo, dejamos de ocultarlo (por si se reinició para el mismo módulo).
+watch(
+  () => props.workItems.map((item) => `${item.projectId}:${item.state}`).join('|'),
+  () => {
+    const doneIds = new Set(
+      props.workItems.filter((item) => item.state === 'done').map((item) => item.projectId)
+    );
+    const next = new Set([...dismissedWorkIds.value].filter((id) => doneIds.has(id)));
+    if (next.size !== dismissedWorkIds.value.size) {
+      dismissedWorkIds.value = next;
+    }
+  }
+);
+
+/** Envía la respuesta escrita para un worker que espera una decisión. */
+function submitWorkAnswer(projectId) {
+  const value = (answers[projectId] || '').trim();
+  if (!value) {
+    return;
+  }
+  emit('answer', { projectId, answer: value });
+  answers[projectId] = '';
+}
+
+/** "Pasar a otro": oculta la fila y avisa al bridge para que libere el worker. */
+function passToAnother(projectId) {
+  emit('stop', projectId);
+  dismissedWorkIds.value = new Set([...dismissedWorkIds.value, projectId]);
+}
 </script>
 
 <template>
-  <section class="shrink-0 border-t border-sky/60 bg-white/95 shadow-[0_-4px_14px_rgba(2,16,36,0.07)] backdrop-blur-md">
-    <!-- Panel de conversación/terminal del objetivo actual. Se oculta al plegar. -->
-    <div v-show="!collapsed" class="border-b border-sky/50 px-3 pt-2 sm:px-4">
-      <div class="mb-1.5 flex flex-wrap items-center gap-2">
-        <i class="fa-solid fa-robot text-sm text-steel" aria-hidden="true"></i>
-        <span class="text-[11px] font-semibold uppercase tracking-wide text-mid">{{ currentTarget?.label }}</span>
+  <!-- Contenido del panel flotante: cabecera compacta, área flexible y
+       compositor fijo al pie. -->
+  <div class="flex h-full flex-col overflow-hidden">
+    <!-- Cabecera compacta: objetivo, estado y ruta del workspace. -->
+    <div class="shrink-0 border-b border-sky/50 px-3 py-2 sm:px-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- Elección de objetivo, ARRIBA y bien visible. -->
+        <div class="flex items-center gap-1.5 rounded-lg border border-steel/70 bg-ice/60 px-2 py-1">
+          <i
+            class="fa-solid text-xs text-steel"
+            :class="isMainTarget || isGizmoTarget ? 'fa-robot' : 'fa-cube'"
+            aria-hidden="true"
+          ></i>
+          <select
+            v-model="target"
+            aria-label="Objetivo del mensaje"
+            title="Cambiá de objetivo con Tab"
+            class="bg-transparent text-xs font-semibold text-night focus:outline-none"
+          >
+            <option class="bg-white" v-for="option in targetOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+        </div>
         <span
           class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] normal-case"
           :class="currentBusy ? 'bg-navy text-white vega-pulse' : 'bg-ice/70 text-mid'"
@@ -293,13 +436,128 @@ function submit() {
           {{ workspaceRoot }}
         </span>
       </div>
-      <div class="pb-2">
-        <ConsoleDrawer :logs="currentLogs" @clear="emit('clear-logs', target.value)" />
+    </div>
+
+    <!-- Área flexible: conversación (Gizmo) o terminal (otros objetivos). -->
+    <div class="min-h-0 flex-1 overflow-hidden px-3 pt-2 sm:px-4">
+      <!-- Gizmo: conversación estilo WhatsApp + franja compacta de workers. -->
+      <div v-if="isGizmoTarget" class="flex h-full min-h-0 flex-col">
+        <!-- Opciones por defecto: módulos con tareas pendientes, elegibles como
+             chips. Emite `work` con los nombres elegidos. -->
+        <GizmoTaskPicker
+          v-if="fetchTasks"
+          class="mb-2 shrink-0"
+          :fetch-tasks="fetchTasks"
+          :connected="connected"
+          :busy="gizmoBusy"
+          @work="emit('work', $event)"
+        />
+
+        <div
+          v-if="visibleWorkItems.length > 0"
+          class="mb-2 max-h-40 shrink-0 space-y-1.5 overflow-y-auto rounded-lg border border-sky/60 bg-mist p-2"
+        >
+          <article
+            v-for="item in visibleWorkItems"
+            :key="item.projectId"
+            class="rounded-md border border-sky/50 bg-white p-2"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="min-w-0 truncate text-[11px] font-semibold text-night" :title="item.name">
+                {{ item.name }}
+              </span>
+              <span
+                class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                :class="STATE_CLASSES[item.state] || 'bg-ice/70 text-navy'"
+              >
+                {{ STATE_LABELS[item.state] || item.state }}
+              </span>
+            </div>
+
+            <!-- Esperando una decisión: pregunta + respuesta inline. -->
+            <template v-if="item.state === 'awaiting'">
+              <p v-if="item.question" class="mt-1 whitespace-pre-line text-[11px] text-mid">
+                {{ item.question }}
+              </p>
+              <div class="mt-1.5 flex items-center gap-1.5">
+                <input
+                  v-model="answers[item.projectId]"
+                  type="text"
+                  class="min-w-0 flex-1 rounded-md border border-sky/70 bg-ice/50 px-2 py-1 text-xs text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
+                  placeholder="Escribí tu decisión..."
+                  aria-label="Respuesta para Gizmo"
+                  @keyup.enter="submitWorkAnswer(item.projectId)"
+                />
+                <button
+                  type="button"
+                  class="shrink-0 rounded-md border border-navy bg-navy px-2.5 py-1 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
+                  :disabled="!(answers[item.projectId] || '').trim()"
+                  @click="submitWorkAnswer(item.projectId)"
+                >
+                  Responder
+                </button>
+              </div>
+            </template>
+
+            <!-- Terminó: resumen + opción de pasar a otro. -->
+            <template v-else-if="item.state === 'done'">
+              <p v-if="item.summary" class="mt-1 whitespace-pre-line text-[11px] text-mid">
+                {{ item.summary }}
+              </p>
+              <div class="mt-1.5 flex items-center justify-between gap-2">
+                <span class="text-[10px] text-steel">
+                  <strong class="font-semibold text-night">{{ item.name }}</strong> terminó.
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-md border border-steel bg-white px-2.5 py-1 text-xs font-semibold text-navy transition hover:bg-ice"
+                  @click="passToAnother(item.projectId)"
+                >
+                  Pasar a otro
+                </button>
+              </div>
+            </template>
+
+            <!-- Error: se muestra en rojo. -->
+            <template v-else-if="item.state === 'error'">
+              <p class="mt-1 flex items-start gap-1.5 text-[11px] text-red-700">
+                <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
+                <span>{{ item.error || 'Ocurrió un error en este módulo.' }}</span>
+              </p>
+            </template>
+          </article>
+        </div>
+
+        <div class="min-h-0 flex-1">
+          <ChatConversation :messages="currentLogs" fill />
+        </div>
+
+        <!-- Aviso mientras Gizmo genera su respuesta, con escape para cortar. -->
+        <div v-if="gizmoBusy" class="mt-1 flex shrink-0 items-center gap-2 text-[10px] text-steel">
+          <span class="flex items-center gap-1.5">
+            <i class="fa-solid fa-ellipsis vega-pulse" aria-hidden="true"></i>
+            Gizmo está escribiendo…
+          </span>
+          <button
+            type="button"
+            class="rounded border border-steel/60 bg-white px-2 py-0.5 font-semibold text-navy transition hover:bg-ice"
+            title="Detener el turno de Gizmo"
+            aria-label="Detener el turno de Gizmo"
+            @click="emit('stop', '__gizmo__')"
+          >
+            Detener
+          </button>
+        </div>
+      </div>
+
+      <!-- Cualquier otro objetivo: terminal oscura de siempre. -->
+      <div v-else class="h-full min-h-0 pb-2">
+        <ConsoleDrawer :logs="currentLogs" fill @clear="emit('clear-logs', target)" />
       </div>
     </div>
 
-    <!-- Barra de composición compacta. -->
-    <div class="flex flex-col gap-2 px-3 py-2 sm:px-4">
+    <!-- Compositor fijo al pie. -->
+    <div class="flex shrink-0 flex-col gap-2 border-t border-sky/50 px-3 py-2 sm:px-4">
       <!-- Vista previa de adjuntos: miniatura para imágenes, nombre para el resto. -->
       <div v-if="attachments.length > 0" class="flex flex-wrap gap-2">
         <div
@@ -330,25 +588,6 @@ function submit() {
       </div>
 
       <div class="flex items-end gap-2">
-        <!-- Selector de objetivo. -->
-        <div class="flex items-center gap-1.5 rounded-lg border border-sky/70 bg-ice/50 px-2 py-1.5">
-          <i
-            class="fa-solid text-xs text-steel"
-            :class="isMainTarget || isGizmoTarget ? 'fa-robot' : 'fa-cube'"
-            aria-hidden="true"
-          ></i>
-          <select
-            v-model="target"
-            aria-label="Objetivo del mensaje"
-            title="Cambiá de objetivo con Tab"
-            class="max-w-[150px] bg-transparent text-xs text-night focus:outline-none sm:max-w-[200px]"
-          >
-            <option class="bg-white" v-for="option in targetOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </div>
-
         <!-- Campo multilínea. -->
         <textarea
           ref="textarea"
@@ -383,24 +622,13 @@ function submit() {
         <button
           type="button"
           class="flex items-center gap-2 rounded-lg border border-navy bg-navy px-3 py-2 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
-          :disabled="!connected"
+          :disabled="!connected || (isGizmoTarget && gizmoBusy)"
           title="Enviar la instrucción"
           aria-label="Enviar la instrucción"
           @click="submit"
         >
           <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
           <span class="hidden sm:inline">Enviar</span>
-        </button>
-
-        <!-- Botón para plegar/desplegar el panel de conversación. -->
-        <button
-          type="button"
-          class="flex items-center gap-1.5 rounded-lg border border-steel bg-white px-2.5 py-2 text-xs text-navy transition hover:bg-ice"
-          :title="collapsed ? 'Mostrar el panel de conversación' : 'Ocultar el panel de conversación'"
-          :aria-label="collapsed ? 'Mostrar el panel de conversación' : 'Ocultar el panel de conversación'"
-          @click="collapsed = !collapsed"
-        >
-          <i class="fa-solid" :class="collapsed ? 'fa-chevron-up' : 'fa-chevron-down'" aria-hidden="true"></i>
         </button>
       </div>
 
@@ -414,5 +642,5 @@ function submit() {
         <span v-if="notice" class="console-font text-mid">{{ notice }}</span>
       </div>
     </div>
-  </section>
+  </div>
 </template>

@@ -24,7 +24,12 @@
  *  - 'log'    { projectId, stream, line, ts }
  */
 import { EventEmitter } from 'node:events';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { spawnCommand } from './spawnCommand.js';
+import { scanProjects, slugifyPath } from './scanner.js';
+import { fetchGizmoTasksDetailed } from './gizmo.js';
+import { writeAttachments, cleanupFiles } from './attachments.js';
 
 // Comando base de OpenCode. Se puede sobreescribir con la variable OPENCODE_BIN.
 const OPENCODE_BIN = process.env.OPENCODE_BIN || 'opencode';
@@ -46,6 +51,35 @@ const QUESTION_OPEN = '[[VEGA_QUESTION]]';
 const QUESTION_CLOSE = '[[/VEGA_QUESTION]]';
 const DONE_OPEN = '[[VEGA_DONE]]';
 const DONE_CLOSE = '[[/VEGA_DONE]]';
+// El chat de Gizmo usa este marcador para pedir que se arranquen workers.
+const WORK_OPEN = '[[VEGA_WORK]]';
+const WORK_CLOSE = '[[/VEGA_WORK]]';
+
+// ¿La línea pertenece al protocolo de marcadores? No se muestra en la charla.
+function isProtocolLine(line) {
+  return /\[\[\/?VEGA_/.test(line);
+}
+
+// Logs internos de opencode: son ruido de arranque, no errores del usuario.
+// Se emiten como stream `debug` (oculto por defecto) en vez de stderr rojo.
+const INTERNAL_LOG_RE = /^(timestamp=\S+\s+level=(INFO|DEBUG|TRACE)\b|\[skill-registry\])/;
+
+/** Normaliza un nombre para matchear módulos por carpeta (CRM === crm). */
+function normalizeName(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** Lista las subcarpetas directas de la ruta base (fallback de match). */
+async function listModuleDirectories(basePath) {
+  try {
+    const entries = await fs.readdir(basePath, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({ name: entry.name, path: path.join(basePath, entry.name) }));
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Extrae el contenido entre un marcador de apertura y uno de cierre, usando la
@@ -119,7 +153,7 @@ export class GizmoManager extends EventEmitter {
     }
 
     for (const target of targets) {
-      const { projectId, cwd, name } = target || {};
+      const { projectId, cwd, name, tasks } = target || {};
       if (!projectId || !cwd) {
         continue;
       }
@@ -137,18 +171,23 @@ export class GizmoManager extends EventEmitter {
         projectId,
         cwd,
         name: name || projectId,
+        // Un worker de trabajo edita un módulo; un worker de chat conversa.
+        kind: 'worker',
         status: GIZMO_STATE.QUEUED,
         sessionId: null,
         question: null,
         summary: null,
         error: null,
+        tokens: 0,
+        cost: 0,
         run: null
       };
       this.workers.set(projectId, worker);
       this.emit('module', { projectId, state: worker.status });
 
-      // Primer turno: instrucción inicial, sin sesión previa.
-      this.#launch(worker, this.#buildInstruction(worker.name), null);
+      // Primer turno: instrucción inicial, sin sesión previa. Le pasamos las
+      // tareas ya consultadas de ese módulo para que no las vuelva a buscar.
+      this.#launch(worker, this.#buildInstruction(worker.name, tasks || []), null);
     }
 
     return { ok: true };
@@ -191,9 +230,9 @@ export class GizmoManager extends EventEmitter {
    * worker está `working` o `queued`.
    *
    * @param {string} targetId
-   * @param {{ cwd?: string, name?: string, message?: string }} [options]
+   * @param {{ cwd?: string, name?: string, message?: string, start?: boolean }} [options]
    */
-  chat(targetId, { cwd, name, message } = {}) {
+  async chat(targetId, { cwd, name, message, start, attachments } = {}) {
     if (!targetId || !cwd) {
       return { ok: false, error: 'targetId and cwd are required' };
     }
@@ -204,12 +243,16 @@ export class GizmoManager extends EventEmitter {
         projectId: targetId,
         cwd,
         name: name || targetId,
+        // Un worker de chat conversa con el usuario (no edita un módulo).
+        kind: 'chat',
         // Un worker de chat nace `idle`: listo para el primer mensaje.
         status: 'idle',
         sessionId: null,
         question: null,
         summary: null,
         error: null,
+        tokens: 0,
+        cost: 0,
         run: null
       };
       this.workers.set(targetId, worker);
@@ -223,12 +266,33 @@ export class GizmoManager extends EventEmitter {
       return { ok: false, error: 'Gizmo is busy on this target' };
     }
 
+    // Adjuntos (imágenes): se escriben a temporales y se pasan con `--file`.
+    let files = [];
+    try {
+      const prepared = await writeAttachments(attachments);
+      if (!prepared.ok) {
+        return prepared;
+      }
+      files = prepared.files;
+    } catch (err) {
+      return { ok: false, error: `Failed to prepare attachments: ${err.message}` };
+    }
+
     // Texto del turno: si no hay mensaje, un empujón mínimo.
     const text = typeof message === 'string' && message.trim() !== '' ? message : 'Empezá.';
-    // En el PRIMER turno (sin sesión) avisamos que no hay pregunta interactiva.
-    const composed = worker.sessionId ? text : CHAT_PREAMBLE + ' ' + text;
+    let composed;
+    if (start) {
+      // Arranque de la consola: reencuadramos a Gizmo con la ruta base y el
+      // protocolo para preguntar qué módulos trabajar y pedir los workers.
+      composed = this.#buildChatStartup(cwd) + (typeof message === 'string' && message.trim() !== '' ? ' ' + message : '');
+    } else if (worker.sessionId) {
+      composed = text;
+    } else {
+      // En el PRIMER turno (sin sesión) avisamos que no hay pregunta interactiva.
+      composed = CHAT_PREAMBLE + ' ' + text;
+    }
 
-    this.#launch(worker, composed, worker.sessionId);
+    this.#launch(worker, composed, worker.sessionId, files);
     return { ok: true };
   }
 
@@ -282,8 +346,203 @@ export class GizmoManager extends EventEmitter {
       sessionId: worker.sessionId || undefined,
       question: worker.question || undefined,
       summary: worker.summary || undefined,
-      error: worker.error || undefined
+      error: worker.error || undefined,
+      usage: this.#usageOf(worker)
     };
+  }
+
+  /**
+   * Resuelve nombres de módulo (tal como los nombra Gizmo en el chat) contra
+   * las carpetas REALES que hay bajo la ruta base. El match es normalizado
+   * (minúsculas, sin separadores): `MOVILNET-SELLER` matchea `movilnet-seller`.
+   *
+   * Devuelve `{ targets, missing }`: `targets` son los objetivos listos para
+   * `start` y `missing` los nombres para los que no se encontró carpeta (nunca
+   * inventamos una ruta).
+   *
+   * @param {string[]} names
+   * @param {string} basePath
+   */
+  async resolveTargets(names, basePath) {
+    const requested = Array.isArray(names) ? names : [];
+
+    // Preferimos los proyectos detectados (traen `kind` y flags) y caemos a las
+    // carpetas crudas si el módulo no tiene marcadores de proyecto.
+    let projects = [];
+    try {
+      projects = (await scanProjects(basePath)).projects;
+    } catch {
+      projects = [];
+    }
+    const byNormalized = new Map();
+    for (const project of projects) {
+      byNormalized.set(normalizeName(project.name), project);
+    }
+
+    let directories = null;
+    const targets = [];
+    const missing = [];
+    for (const name of requested) {
+      const found = byNormalized.get(normalizeName(name));
+      if (found) {
+        targets.push({
+          projectId: found.id,
+          cwd: found.path,
+          name: found.name,
+          kind: found.kind,
+          hasPackageJson: found.hasPackageJson,
+          hasGit: found.hasGit
+        });
+        continue;
+      }
+      if (!directories) {
+        directories = await listModuleDirectories(basePath);
+      }
+      const dir = directories.find((entry) => normalizeName(entry.name) === normalizeName(name));
+      if (dir) {
+        targets.push({
+          projectId: slugifyPath(dir.path),
+          cwd: dir.path,
+          name: dir.name,
+          kind: 'unknown',
+          hasPackageJson: false,
+          hasGit: false
+        });
+      } else {
+        missing.push(name);
+      }
+    }
+    return { targets, missing };
+  }
+
+  /**
+   * Arranca workers a partir de NOMBRES de módulo (los que el usuario elige en
+   * las opciones del chat). Resuelve cada nombre contra la ruta base, avisa por
+   * el chat qué arrancó y qué no encontró, y emite `targets` para que el
+   * frontend levante las cámaras correspondientes.
+   *
+   * @param {string[]} names
+   * @param {string} basePath
+   * @param {{ chatId?: string }} [options]
+   */
+  async startByName(names, basePath, { chatId = '__gizmo__' } = {}) {
+    const clean = (Array.isArray(names) ? names : [])
+      .map((name) => String(name).trim())
+      .filter(Boolean);
+    if (clean.length === 0 || !basePath) {
+      return { ok: false, error: 'names and basePath are required' };
+    }
+
+    let resolved;
+    try {
+      resolved = await this.resolveTargets(clean, basePath);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+
+    const { targets, missing } = resolved;
+
+    // Buscamos las tareas UNA sola vez y se las repartimos a cada worker por
+    // módulo: así cada worker arranca sabiendo qué hacer y no re-consulta la
+    // lista (ahorra un proceso por módulo).
+    const tasksByModule = await this.#collectTasksByModule();
+    const targetsWithTasks = targets.map((target) => ({
+      ...target,
+      tasks: tasksByModule.get(normalizeName(target.name)) || []
+    }));
+
+    if (missing.length > 0) {
+      this.#emitSystemTo(chatId, `No encontré carpeta para: ${missing.join(', ')}. No los arranco.`);
+    }
+    if (targetsWithTasks.length > 0) {
+      // Avisamos al frontend qué módulos se resolvieron, así muestra sus cámaras.
+      this.emit('targets', { targets });
+      this.#emitSystemTo(
+        chatId,
+        `Arrancando ${targetsWithTasks.length} worker(s): ${targetsWithTasks
+          .map((target) => target.name)
+          .join(', ')}.`
+      );
+      this.start(targetsWithTasks);
+    }
+    return { ok: true, targets, missing };
+  }
+
+  /**
+   * Arma un mapa `nombre-normalizado-de-módulo -> tareas crudas` a partir de las
+   * tareas pendientes de todos los entornos. Best-effort: si la consulta falla,
+   * devuelve un mapa vacío y cada worker buscará sus tareas por su cuenta.
+   */
+  async #collectTasksByModule() {
+    const byModule = new Map();
+    try {
+      const detailed = await fetchGizmoTasksDetailed();
+      for (const env of detailed.environments || []) {
+        if (!env?.ok || !Array.isArray(env.tasks)) {
+          continue;
+        }
+        for (const task of env.tasks) {
+          const moduleName = task?.module?.name;
+          if (!moduleName) {
+            continue;
+          }
+          const key = normalizeName(moduleName);
+          if (!byModule.has(key)) {
+            byModule.set(key, []);
+          }
+          byModule.get(key).push(task);
+        }
+      }
+    } catch {
+      // Best-effort.
+    }
+    return byModule;
+  }
+
+  /**
+   * Instrucción de arranque del chat de Gizmo (UNA línea: en Windows `cmd.exe`
+   * corta el argumento en el primer salto de línea). Le da la ruta base, el
+   * protocolo de preguntas y el marcador `[[VEGA_WORK]]`.
+   */
+  #buildChatStartup(basePath) {
+    return [
+      CHAT_PREAMBLE,
+      `Estás en la conversación con el usuario dentro de Vega. La carpeta base del workspace es "${basePath}": cada módulo es una de sus subcarpetas.`,
+      'Consultá las tareas pendientes como siempre y resumilas en tu respuesta. El usuario elige qué módulos trabajar con los BOTONES que Vega muestra debajo de la conversación, así que NO le pidas que te responda por texto.',
+      'Si igual te responde por texto con módulos, terminá tu turno con exactamente esto: [[VEGA_WORK]] <nombres exactos de las carpetas de los módulos elegidos, separados por coma> [[/VEGA_WORK]] y detenete; Vega arranca un worker por módulo.',
+      'No uses la herramienta question.'
+    ].join(' ');
+  }
+
+  /** Emite una línea de sistema para un objetivo (separada de la salida del modelo). */
+  #emitSystemTo(projectId, line) {
+    this.emit('log', {
+      projectId,
+      stream: 'system',
+      line,
+      ts: Date.now()
+    });
+  }
+
+  /** Atajo: emite una línea de sistema para el worker dado. */
+  #emitSystem(worker, line) {
+    this.#emitSystemTo(worker.projectId, line);
+  }
+
+  /**
+   * Resuelve y arranca los workers pedidos por Gizmo desde el chat. Avisa por
+   * el chat cuando un nombre no matchea ninguna carpeta.
+   */
+  async #handleWorkRequest(worker, namesText) {
+    const names = String(namesText)
+      .split(/[,\n]/)
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (names.length === 0) {
+      this.#emitSystem(worker, 'Gizmo pidió trabajar módulos, pero no indicó ninguno.');
+      return;
+    }
+    await this.startByName(names, worker.cwd, { chatId: worker.projectId });
   }
 
   /**
@@ -292,15 +551,17 @@ export class GizmoManager extends EventEmitter {
    * @param {object} worker
    * @param {string} message Mensaje del turno.
    * @param {string|null} sessionId Sesión a continuar (null = nueva).
+   * @param {string[]} [files] Rutas temporales de adjuntos (se borran al salir).
    */
-  #launch(worker, message, sessionId) {
+  #launch(worker, message, sessionId, files = []) {
     // Estado por turno: texto acumulado y buffer de la línea parcial.
     const run = {
       child: null,
       buffer: '',
       stderrBuffer: '',
       stopping: false,
-      turnText: ''
+      turnText: '',
+      tempFiles: files
     };
     worker.run = run;
     worker.status = GIZMO_STATE.WORKING;
@@ -313,10 +574,13 @@ export class GizmoManager extends EventEmitter {
     });
 
     // Armamos los argumentos:
-    // run --agent gizmo --format json [--session <id>] "<mensaje>"
+    // run --agent gizmo --format json [--session <id>] [--file <p>...] "<mensaje>"
     const args = ['run', '--agent', 'gizmo', '--format', 'json'];
     if (sessionId) {
       args.push('--session', sessionId);
+    }
+    for (const filePath of files) {
+      args.push('--file', filePath);
     }
     args.push(message);
 
@@ -332,6 +596,7 @@ export class GizmoManager extends EventEmitter {
         state: worker.status,
         error: worker.error
       });
+      cleanupFiles(files);
       return;
     }
 
@@ -352,10 +617,18 @@ export class GizmoManager extends EventEmitter {
         state: worker.status,
         error: worker.error
       });
+      cleanupFiles(run.tempFiles || []);
     });
 
     child.on('exit', (code, signal) => {
-      this.#handleExit(worker, code, signal);
+      this.#handleExit(worker, code, signal)
+        .catch((err) => {
+          this.#emitSystem(worker, `Error procesando el turno: ${err.message}`);
+        })
+        .finally(() => {
+          // Los adjuntos temporales se borran al terminar el turno.
+          cleanupFiles(run.tempFiles || []);
+        });
     });
   }
 
@@ -419,7 +692,8 @@ export class GizmoManager extends EventEmitter {
     if (event.type === 'text' && typeof event.part?.text === 'string') {
       run.turnText += event.part.text;
       for (const textLine of event.part.text.split(/\r?\n/)) {
-        if (textLine === '') {
+        // El protocolo de marcadores no se muestra en la conversación.
+        if (textLine === '' || isProtocolLine(textLine)) {
           continue;
         }
         this.emit('log', {
@@ -430,9 +704,50 @@ export class GizmoManager extends EventEmitter {
         });
       }
     }
+
+    // Uso de tokens y costo: opencode los reporta en cada `step_finish`
+    // (`part.tokens.total` es el contexto del paso y `part.cost` el costo del
+    // paso). Los acumulamos para mostrarlos en la cámara.
+    if (event.type === 'step_finish' && event.part) {
+      this.#updateUsage(worker, event.part);
+    }
   }
 
-  /** Buffers de stderr: cada línea se emite como log con stream 'stderr'. */
+  /**
+   * Actualiza el uso del worker con un `part` de `step_finish` y avisa por
+   * `module` para que el frontend refresque los números.
+   */
+  #updateUsage(worker, part) {
+    const total = Number(part?.tokens?.total);
+    const cost = Number(part?.cost);
+    if (Number.isFinite(total)) {
+      worker.tokens = total;
+    }
+    if (Number.isFinite(cost)) {
+      worker.cost = (Number(worker.cost) || 0) + cost;
+    }
+    this.emit('module', {
+      projectId: worker.projectId,
+      state: worker.status,
+      usage: this.#usageOf(worker)
+    });
+  }
+
+  /** Arma el objeto de uso (`tokens`, `cost`, `percent`) del worker. */
+  #usageOf(worker) {
+    const tokens = Number(worker.tokens) || 0;
+    const cost = Number(worker.cost) || 0;
+    // Ventana de contexto para el porcentaje. Configurable por entorno.
+    const window = Number(process.env.VEGA_CONTEXT_WINDOW) || 1000000;
+    const percent = window > 0 ? Math.round((tokens / window) * 1000) / 10 : 0;
+    return { tokens, cost, percent };
+  }
+
+  /**
+   * Buffers de stderr. Los logs internos de opencode (arranque, nivel INFO...)
+   * se emiten como `debug` para que la consola no los muestre como errores; el
+   * resto sigue siendo `stderr` (rojo).
+   */
   #handleStderr(worker, chunk) {
     const run = worker.run;
     if (!run) {
@@ -447,7 +762,7 @@ export class GizmoManager extends EventEmitter {
       }
       this.emit('log', {
         projectId: worker.projectId,
-        stream: 'stderr',
+        stream: INTERNAL_LOG_RE.test(line) ? 'debug' : 'stderr',
         line,
         ts: Date.now()
       });
@@ -459,7 +774,7 @@ export class GizmoManager extends EventEmitter {
    * inspecciona el texto acumulado en busca de marcadores para decidir el
    * estado final (`awaiting`, `done` o `error`).
    */
-  #handleExit(worker, code, signal) {
+  async #handleExit(worker, code, signal) {
     const run = worker.run;
     if (!run) {
       return;
@@ -497,6 +812,7 @@ export class GizmoManager extends EventEmitter {
 
     const question = extractBetween(text, QUESTION_OPEN, QUESTION_CLOSE);
     const summary = extractBetween(text, DONE_OPEN, DONE_CLOSE);
+    const work = extractBetween(text, WORK_OPEN, WORK_CLOSE);
 
     if (question !== null) {
       worker.status = GIZMO_STATE.AWAITING;
@@ -506,6 +822,19 @@ export class GizmoManager extends EventEmitter {
         state: worker.status,
         sessionId: worker.sessionId || undefined,
         question: worker.question
+      });
+      return;
+    }
+
+    // El chat de Gizmo pidió arrancar workers: resolvemos los nombres contra la
+    // ruta base y lanzamos uno por módulo.
+    if (work !== null && worker.kind === 'chat') {
+      await this.#handleWorkRequest(worker, work);
+      worker.status = GIZMO_STATE.DONE;
+      this.emit('module', {
+        projectId: worker.projectId,
+        state: worker.status,
+        sessionId: worker.sessionId || undefined
       });
       return;
     }
@@ -543,19 +872,43 @@ export class GizmoManager extends EventEmitter {
    * Explica el protocolo de marcadores: no hay interfaz interactiva ni la
    * herramienta `question`.
    */
-  #buildInstruction(name) {
+  #buildInstruction(name, tasks = []) {
     // OJO: la instrucción va en UNA SOLA LÍNEA a propósito. En Windows el
     // proceso se lanza con `cmd.exe /c`, y un salto de línea dentro del
     // argumento CORTA el comando: todo lo que sigue se pierde. Verificado con
     // spawnCommand.js (una instrucción multilínea llegaba truncada al primer
     // salto). Por eso unimos con espacios en lugar de '\n'.
-    return [
-      `Estás trabajando en el módulo "${name}" (su carpeta es el directorio actual).`,
+    const parts = [
+      `Estás trabajando en el módulo "${name}" (su carpeta es el directorio actual).`
+    ];
+
+    // Si ya tenemos las tareas del módulo (las buscó el chat principal), se las
+    // pasamos para que NO vuelva a consultarlas: ahorra un proceso por módulo.
+    if (Array.isArray(tasks) && tasks.length > 0) {
+      const summary = tasks
+        .map((task) => {
+          const id = task?.id ? `#${task.id}` : '#?';
+          const status = task?.status || 'PENDING';
+          const description = task?.description || task?.title || 'sin descripción';
+          const date = task?.task_estimated_resolution_date
+            ? ` (entrega ${task.task_estimated_resolution_date})`
+            : '';
+          return `${id} [${status}] ${description}${date}`;
+        })
+        .join(' | ');
+      parts.push(
+        `Estas son las tareas pendientes de ESTE módulo, YA consultadas (NO vuelvas a pedir la lista ni a buscar tareas): ${summary}. Empezá por las FAILED_TESTING y luego por la de entrega más próxima.`
+      );
+    }
+
+    parts.push(
       'Seguí TODAS tus reglas habituales: respetá el AGENTS.md del módulo, priorizá las tareas FAILED_TESTING antes que las PENDING, pedí permiso antes de tocar Gruntfile/callservices/index, subí la versión del package.json cuando corresponda, trabajá una tarea a la vez y NO hagas commit ni push.',
       'IMPORTANTE: en este entorno NO hay interfaz interactiva y la herramienta "question" NO está disponible.',
       'Cada vez que necesites una decisión mía, terminá tu turno con exactamente: [[VEGA_QUESTION]] <tu pregunta, con las opciones si aplica> [[/VEGA_QUESTION]] y detenete; te respondo en el próximo mensaje.',
       'Cuando termines el trabajo de este módulo (o no queden tareas), terminá con: [[VEGA_DONE]] <resumen corto> [[/VEGA_DONE]]'
-    ].join(' ');
+    );
+
+    return parts.join(' ');
   }
 }
 

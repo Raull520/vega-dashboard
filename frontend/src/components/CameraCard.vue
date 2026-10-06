@@ -3,16 +3,25 @@
  * CameraCard.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: representar UNA cámara (un módulo cargado) dentro de la
- * grilla central. Muestra su estado, su consola de salida en vivo y una barra
- * de comando para enviarle instrucciones a OpenCode.
+ * grilla central. Muestra su consumo de tokens, su conversación en vivo
+ * (burbujas estilo WhatsApp, igual que el chat de Gizmo) y una barra de
+ * comando para enviarle instrucciones a su worker de Gizmo.
+ *
+ * La salida del módulo se muestra como una conversación (`ChatConversation`)
+ * en vez de la terminal oscura: los textos de Gizmo van a la izquierda y los
+ * `stdout`/`stderr`/`debug` quedan como detalle atenuado (`show-debug`), así
+ * las respuestas de los prompts directos no se pierden.
+ *
+ * La tarjeta le habla a la sesión de Gizmo de ESE módulo. Mientras su worker
+ * está `working`/`queued` mostramos un aviso y bloqueamos el compositor para no
+ * encolar un turno condenado.
  *
  * No hay iframe ni botón de encendido/apagado: la cámara queda disponible de
- * forma automática, así que el campo de comando está siempre habilitado. El
- * iframe se quitó a propósito: las apps de nginx comparten origen y
- * localStorage, por lo que embeberlas pisaba las sesiones.
+ * forma automática. El iframe se quitó a propósito: las apps de nginx
+ * comparten origen y localStorage, por lo que embeberlas pisaba las sesiones.
  */
-import StatusBadge from './StatusBadge.vue';
-import ConsoleDrawer from './ConsoleDrawer.vue';
+import { computed } from 'vue';
+import ChatConversation from './ChatConversation.vue';
 import CommandInput from './CommandInput.vue';
 
 const props = defineProps({
@@ -36,14 +45,39 @@ const props = defineProps({
   focused: {
     type: Boolean,
     default: false
+  },
+  // Estado de los workers de Gizmo por objetivo (`gizmoModules` del bridge).
+  gizmoModules: {
+    type: Object,
+    default: () => ({})
   }
 });
 
-const emit = defineEmits(['agent-prompt', 'clear-logs', 'focus', 'unfocus']);
+const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus']);
 
-// Envía la instrucción escrita hacia el padre, junto con el módulo destino.
-function handleSend(message) {
-  emit('agent-prompt', { project: props.module, message });
+// Estado del worker de Gizmo de ESTE módulo y si está ocupado.
+const gizmoState = computed(() => props.gizmoModules[props.module.id]?.state);
+const moduleBusy = computed(() => gizmoState.value === 'working' || gizmoState.value === 'queued');
+
+// Consumo de tokens del worker (si el bridge lo informó). Se muestran solo
+// números; el resto de las palabras sobran.
+const usage = computed(() => props.gizmoModules[props.module.id]?.usage || null);
+
+/**
+ * Abre el proyecto del módulo en una pestaña nueva, asumiendo que nginx lo
+ * sirve en `http://localhost/<carpeta>/`. La carpeta es el nombre base de
+ * `module.path` (con fallback a `module.name`).
+ */
+function openProject() {
+  const raw = String(props.module.path || props.module.name || '').trim();
+  const folder = raw.split(/[\\/]/).filter(Boolean).pop() || '';
+  window.open(`http://localhost/${folder}/`, '_blank', 'noopener');
+}
+
+// Envía la instrucción escrita (y sus adjuntos) hacia el padre, junto con el
+// módulo destino.
+function handleSend({ message, attachments }) {
+  emit('module-prompt', { project: props.module, message, attachments });
 }
 </script>
 
@@ -52,7 +86,7 @@ function handleSend(message) {
     class="flex h-full min-h-[260px] flex-col overflow-hidden rounded-xl border bg-white shadow-sm transition"
     :class="highlighted ? 'border-steel ring-2 ring-steel/60' : 'border-sky/60'"
   >
-    <!-- Cabecera: nombre, tipo y estado de la cámara. -->
+    <!-- Cabecera: nombre, tipo, consumo de tokens y acciones de la cámara. -->
     <header class="flex shrink-0 items-center justify-between gap-2 border-b border-sky/50 px-3 py-2">
       <div class="flex min-w-0 items-center gap-2">
         <i class="fa-solid fa-video text-sm text-steel" aria-hidden="true"></i>
@@ -62,7 +96,35 @@ function handleSend(message) {
         <span class="console-font hidden truncate text-[10px] text-steel sm:inline" :title="module.kind">
           {{ module.kind }}
         </span>
-        <StatusBadge :status="status" />
+        <!-- Consumo de tokens: solo números (tokens · % de contexto · costo). -->
+        <span
+          v-if="usage && usage.tokens > 0"
+          class="console-font shrink-0 text-[10px] text-mid"
+          title="Consumo del worker"
+        >
+          {{ usage.tokens.toLocaleString() }} · {{ usage.percent }}% · ${{ (usage.cost || 0).toFixed(2) }}
+        </span>
+        <!-- Abrir el proyecto servido por nginx en una pestaña nueva. -->
+        <button
+          type="button"
+          class="rounded p-1 text-steel transition hover:bg-ice hover:text-navy"
+          title="Abrir el proyecto en una pestaña"
+          aria-label="Abrir el proyecto en una pestaña"
+          @click="openProject"
+        >
+          <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i>
+        </button>
+        <!-- Limpiar la conversación del módulo (solo si hay mensajes). -->
+        <button
+          v-if="logs.length > 0"
+          type="button"
+          class="rounded p-1 text-steel transition hover:bg-ice hover:text-navy"
+          title="Limpiar la consola"
+          aria-label="Limpiar la consola"
+          @click="emit('clear-logs', module.id)"
+        >
+          <i class="fa-solid fa-broom text-xs" aria-hidden="true"></i>
+        </button>
         <!-- Entrar o salir del modo "trabajar solo este módulo". -->
         <button
           type="button"
@@ -76,14 +138,27 @@ function handleSend(message) {
       </div>
     </header>
 
-    <!-- Cuerpo: consola de salida en vivo del módulo, llenando el alto restante. -->
-    <div class="min-h-0 flex-1 overflow-hidden px-2 py-2">
-      <ConsoleDrawer :logs="logs" fill @clear="emit('clear-logs', module.id)" />
+    <!-- Cuerpo: conversación en vivo del módulo, llenando el alto restante. -->
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-2">
+      <!-- Aviso compacto mientras el worker de Gizmo del módulo está ocupado. -->
+      <div
+        v-if="moduleBusy"
+        class="mb-1 flex shrink-0 items-center gap-1.5 text-[10px] text-steel"
+      >
+        <i class="fa-solid fa-ellipsis vega-pulse" aria-hidden="true"></i>
+        Gizmo está trabajando…
+      </div>
+      <ChatConversation :messages="logs" show-debug fill />
     </div>
 
-    <!-- Pie: barra de comando siempre habilitada. -->
+    <!-- Pie: barra de comando con adjuntos, bloqueada mientras el worker trabaja. -->
     <footer class="shrink-0 border-t border-sky/50 px-3 py-2">
-      <CommandInput placeholder="Escribí una instrucción para este módulo" @send="handleSend" />
+      <CommandInput
+        allow-attachments
+        :disabled="moduleBusy"
+        placeholder="Escribí una instrucción para este módulo"
+        @send="handleSend"
+      />
     </footer>
   </article>
 </template>

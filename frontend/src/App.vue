@@ -8,7 +8,7 @@
  *
  * El shell es una columna de altura completa (h-screen): barra de control
  * arriba, y debajo un layout de dos columnas (barra lateral de módulos +
- * grilla central de cámaras). La consola principal queda anclada al pie.
+ * grilla central de cámaras). El chat flotante de Gizmo se superpone al shell.
  *
  * La grilla central muestra TODOS los módulos cargados a la vez, cada uno con
  * su consola y su barra de comando. No hay vista previa con iframe ni
@@ -36,15 +36,17 @@ const {
   connected,
   lastError,
   gizmoModules,
+  gizmoTargets,
   scan,
   fetchGizmoTasks,
-  promptAgent,
   sendPrompt,
   sendGizmoChat,
   clearLogs,
-  startGizmoWork,
+  appendUserMessage,
+  appendSystemMessage,
   answerGizmo,
-  stopGizmo
+  stopGizmo,
+  startGizmoWorkByName
 } = useBridge();
 
 /** Lee del localStorage la lista de módulos cargados (best-effort). */
@@ -81,6 +83,10 @@ const pickerOpen = ref(false);
 const sidebarCollapsed = ref(false);
 // Id del módulo en modo "foco" (null = grilla normal).
 const focusedId = ref(null);
+// Estado del panel flotante de chat de Gizmo, controlado desde App para que
+// sobreviva a abrirlo/cerrarlo. Gizmo es el objetivo por defecto.
+const chatOpen = ref(false);
+const chatTarget = ref('__gizmo__');
 
 // Persistimos la lista de módulos; si queda vacía, limpiamos el resaltado.
 watch(
@@ -163,9 +169,23 @@ function handleRemoveModule(id) {
   }
 }
 
-// Envía un prompt escrito en una tarjeta de cámara al bridge.
-function handleAgentPrompt({ project, message }) {
-  promptAgent(project, message);
+// Envía un prompt escrito en una tarjeta de cámara al worker de Gizmo de ESE
+// módulo (con sus adjuntos opcionales). El eco local del mensaje se agrega solo
+// si hay texto.
+function handleModulePrompt({ project, message, attachments }) {
+  if (message) {
+    appendUserMessage(project.id, message);
+  }
+  const ok = sendGizmoChat({
+    targetId: project.id,
+    cwd: project.path,
+    name: project.name,
+    message,
+    attachments
+  });
+  if (!ok) {
+    appendSystemMessage(project.id, 'No se pudo enviar: el bridge no está conectado.');
+  }
 }
 
 // Limpia la consola de un módulo (o de `__main__`).
@@ -181,6 +201,11 @@ function handleMainSend({ projectId, cwd, message, attachments }) {
   // El asistente Gizmo usa su propio canal de chat (sesión continua). No arranca
   // ninguna cámara y, por ahora, no acepta adjuntos.
   if (projectId === '__gizmo__') {
+    // Eco local del mensaje del usuario (el bridge no lo reemite). Solo si hay
+    // texto: los adjuntos no se soportan en el chat de Gizmo.
+    if (message) {
+      appendUserMessage('__gizmo__', message);
+    }
     sendGizmoChat({ targetId: '__gizmo__', cwd, name: 'Gizmo', message });
     return;
   }
@@ -189,61 +214,15 @@ function handleMainSend({ projectId, cwd, message, attachments }) {
 }
 
 /**
- * Replica exacta de `slugifyPath` del bridge (scanner.js). La necesitamos para
- * poder sintetizar el id de un módulo que todavía no fue escaneado, de modo que
- * el id coincida con el que generaría el bridge para la misma ruta.
+ * Abre/cierra el panel flotante de chat desde el botón de Gizmo. Al abrirlo
+ * siempre apunta a Gizmo, que es el chat por defecto.
  */
-function slugifyPath(absolutePath) {
-  return absolutePath
-    .replace(/[\\/]+/g, '-')
-    .replace(/[^a-zA-Z0-9._-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .toLowerCase();
-}
-
-/**
- * Convierte el NOMBRE de un módulo de tarea (ej. `MOVILNET-SELLER`) en un
- * objetivo de trabajo. Prefiere un proyecto ya escaneado; si no lo encuentra,
- * sintetiza uno apuntando a `C:\projects\<nombre>` con el mismo id que
- * produciría el bridge.
- */
-function resolveGizmoTarget(name) {
-  const found = projects.value.find(
-    (project) => project.name.toLowerCase() === name.toLowerCase()
-  );
-  if (found) {
-    return { ...found };
+function handleToggleGizmoConsole() {
+  const nextOpen = !chatOpen.value;
+  chatOpen.value = nextOpen;
+  if (nextOpen) {
+    chatTarget.value = '__gizmo__';
   }
-  const path = 'C:\\projects\\' + name;
-  return {
-    id: slugifyPath(path),
-    name,
-    path,
-    kind: 'unknown',
-    hasPackageJson: false,
-    hasGit: false
-  };
-}
-
-/**
- * Pone a trabajar a Gizmo sobre los módulos elegidos. Agrega a la grilla los
- * módulos que falten (para ver su consola) y luego arranca los workers.
- */
-function handleGizmoWork(names) {
-  const targets = [];
-  const missing = [];
-  for (const name of names || []) {
-    const target = resolveGizmoTarget(name);
-    targets.push({ projectId: target.id, cwd: target.path, name: target.name });
-    if (!loadedModules.value.some((module) => module.id === target.id)) {
-      missing.push(target);
-    }
-  }
-  if (missing.length > 0) {
-    loadedModules.value = [...loadedModules.value, ...missing];
-  }
-  startGizmoWork(targets);
 }
 
 /** Reenvía la respuesta a una pregunta pendiente de un worker de Gizmo. */
@@ -256,12 +235,29 @@ function handleGizmoStop(projectId) {
   stopGizmo(projectId);
 }
 
-// Une el estado de cada worker (`gizmoModules`) con su nombre de módulo cargado
-// para que la interfaz de trabajo pueda mostrar filas legibles. Se excluyen los
-// objetivos virtuales (p. ej. `__gizmo__`), que no son módulos reales.
+/**
+ * Arranca workers de Gizmo a partir de los NOMBRES de módulo elegidos en el
+ * chat. El bridge los resuelve contra la ruta base y responde con
+ * `gizmo:targets`; el watcher de abajo levanta las cámaras correspondientes.
+ */
+function handleGizmoWorkByName(names) {
+  const ok = startGizmoWorkByName(names, workspaceRoot.value);
+  if (!ok) {
+    appendSystemMessage('__gizmo__', 'No se pudo pedir trabajo: el bridge no está conectado.');
+  }
+}
+
+// Objetivos virtuales que no son módulos reales y no deben aparecer como
+// trabajos (el worker de chat de Gizmo es `__gizmo__`).
+const VIRTUAL_TARGETS = ['__main__', '__gizmo__'];
+
+// Une el estado de cada worker (`gizmoModules`) con el nombre de su módulo (si
+// está cargado) para que la franja del chat muestre filas legibles. El bridge
+// resuelve los workers contra las carpetas reales, así que NO filtramos por
+// módulos cargados: puede haber workers de carpetas que no están en la grilla.
 const gizmoWorkItems = computed(() =>
   Object.values(gizmoModules)
-    .filter((entry) => loadedModules.value.some((module) => module.id === entry.projectId))
+    .filter((entry) => entry.projectId && !VIRTUAL_TARGETS.includes(entry.projectId))
     .map((entry) => {
       const module = loadedModules.value.find((m) => m.id === entry.projectId);
       return {
@@ -273,6 +269,66 @@ const gizmoWorkItems = computed(() =>
         error: entry.error
       };
     })
+);
+
+// Cuando Gizmo pide trabajar módulos por nombre, el bridge los resuelve contra
+// la ruta base y emite `gizmo:targets`. Por cada objetivo NUEVO cargamos un
+// módulo, así aparecen sus cámaras y los procesos corren EN PARALELO. Nunca
+// duplicamos un id que ya esté en la lista.
+watch(gizmoTargets, (targets) => {
+  for (const target of targets) {
+    if (!target?.projectId) {
+      continue;
+    }
+    if (loadedModules.value.some((module) => module.id === target.projectId)) {
+      continue;
+    }
+    loadedModules.value.push({
+      id: target.projectId,
+      name: target.name,
+      path: target.cwd,
+      kind: target.kind || 'module',
+      hasPackageJson: !!target.hasPackageJson,
+      hasGit: !!target.hasGit
+    });
+  }
+});
+
+// Bandera local: el arranque automático del chat de Gizmo se dispara como
+// máximo una vez por carga de página.
+let gizmoAutoStarted = false;
+
+// Arranque automático: cuando el panel de chat está abierto y apuntando a
+// Gizmo, hay conexión y todavía no existe conversación previa, pedimos el
+// primer turno con `start: true` (el bridge reencuadra a Gizmo con la ruta base
+// y el protocolo).
+watch(
+  () => [
+    chatOpen.value,
+    chatTarget.value,
+    connected.value,
+    logs['__gizmo__']?.length || 0
+  ],
+  () => {
+    if (gizmoAutoStarted) {
+      return;
+    }
+    if (!chatOpen.value || chatTarget.value !== '__gizmo__') {
+      return;
+    }
+    if (!connected.value || logs['__gizmo__']?.length) {
+      return;
+    }
+    gizmoAutoStarted = true;
+    sendGizmoChat({
+      targetId: '__gizmo__',
+      cwd: workspaceRoot.value,
+      name: 'Gizmo',
+      message: '',
+      start: true
+    });
+  },
+  { immediate: true }
 );
 </script>
 
@@ -315,24 +371,14 @@ const gizmoWorkItems = computed(() =>
           :logs="logs"
           :highlighted-id="highlightedId"
           :focused-id="focusedId"
-          @agent-prompt="handleAgentPrompt"
+          :gizmo-modules="gizmoModules"
+          @module-prompt="handleModulePrompt"
           @clear-logs="handleClearLogs"
           @focus="handleFocus"
           @unfocus="handleUnfocus"
         />
       </main>
     </div>
-
-    <!-- Consola principal anclada al pie de la ventana (plegable). -->
-    <MainConsole
-      :projects="loadedModules"
-      :workspace-root="workspaceRoot"
-      :logs="logs"
-      :statuses="statuses"
-      :connected="connected"
-      @send="handleMainSend"
-      @clear-logs="handleClearLogs"
-    />
 
     <!-- Modal para elegir qué proyectos cargar como módulos. -->
     <ModulePicker
@@ -343,16 +389,31 @@ const gizmoWorkItems = computed(() =>
       @close="pickerOpen = false"
     />
 
-    <!-- Asistente flotante de Gizmo (tareas pendientes y trabajo por módulo).
-         Va al final para quedar por encima del resto de la interfaz. -->
+    <!-- Asistente flotante de Gizmo. Al abrirlo despliega el panel de chat con
+         MainConsole adentro (slot). Va al final para quedar por encima del resto. -->
     <GizmoAssistant
       :fetch-tasks="fetchGizmoTasks"
-      :gizmo-modules="gizmoModules"
-      :work-items="gizmoWorkItems"
       :connected="connected"
-      @work="handleGizmoWork"
-      @answer="handleGizmoAnswer"
-      @stop="handleGizmoStop"
-    />
+      :open="chatOpen"
+      @toggle-console="handleToggleGizmoConsole"
+    >
+      <MainConsole
+        :projects="loadedModules"
+        :workspace-root="workspaceRoot"
+        :logs="logs"
+        :statuses="statuses"
+        :connected="connected"
+        :target="chatTarget"
+        :work-items="gizmoWorkItems"
+        :gizmo-modules="gizmoModules"
+        :fetch-tasks="fetchGizmoTasks"
+        @send="handleMainSend"
+        @clear-logs="handleClearLogs"
+        @update:target="chatTarget = $event"
+        @answer="handleGizmoAnswer"
+        @stop="handleGizmoStop"
+        @work="handleGizmoWorkByName"
+      />
+    </GizmoAssistant>
   </div>
 </template>

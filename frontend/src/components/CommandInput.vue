@@ -2,11 +2,24 @@
 /**
  * CommandInput.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: campo de texto para escribir una instrucción y enviarla a
- * OpenCode. Al enviar, limpia el campo y avisa al componente padre.
- * Se ubica al pie de la vista del módulo (barra de comando compacta).
+ * Responsabilidad: campo de texto para escribir una instrucción y enviarla.
+ * Al enviar, limpia el campo y avisa al componente padre con
+ * `{ message, attachments }`. Se ubica al pie de la vista del módulo (barra de
+ * comando compacta).
+ *
+ * Si `allowAttachments` está activo, habilita la misma UX de adjuntos que la
+ * consola principal: botón de clip, pegado de imágenes desde el portapapeles,
+ * vista previa con miniaturas y los mismos límites (3 archivos, ~8 MB cada
+ * uno). `disabled` bloquea el textarea y el botón de envío (por ejemplo
+ * mientras el worker de Gizmo del módulo está ocupado).
+ *
+ * Atajos: Enter envía; Shift+Enter inserta un salto de línea.
  */
 import { ref } from 'vue';
+
+// Límites de adjuntos (espejo de los límites que aplica el bridge).
+const MAX_ATTACHMENTS = 3;
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 
 const props = defineProps({
   placeholder: {
@@ -16,45 +29,230 @@ const props = defineProps({
   disabled: {
     type: Boolean,
     default: false
+  },
+  // ¿Habilitar el botón de adjuntar y el pegado de imágenes?
+  allowAttachments: {
+    type: Boolean,
+    default: false
   }
 });
 
 const emit = defineEmits(['send']);
 // Texto que está escribiendo el usuario.
 const text = ref('');
+// Adjuntos ya leídos a base64 y listos para enviar.
+const attachments = ref([]);
+// Mensaje corto de estado (por ejemplo, un archivo demasiado grande).
+const notice = ref('');
+// Referencias al input de archivos y al textarea.
+const fileInput = ref(null);
+const textarea = ref(null);
+// Contador para ids locales de adjuntos.
+let attachmentSeq = 0;
 
-// Valida y emite el texto; después vacía el campo.
-function submit() {
-  const value = text.value.trim();
-  if (!value || props.disabled) {
+/** Lee un archivo y lo agrega como adjunto (base64 sin el prefijo data-URL). */
+function addFile(file) {
+  if (!file || attachments.value.length >= MAX_ATTACHMENTS) {
     return;
   }
-  emit('send', value);
+  if (file.size > MAX_ATTACHMENT_BYTES) {
+    notice.value = `El archivo ${file.name || 'sin nombre'} supera los 8 MB.`;
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const result = String(reader.result || '');
+    // El resultado es una data-URL; nos quedamos solo con la parte base64.
+    const comma = result.indexOf(',');
+    const dataBase64 = comma >= 0 ? result.slice(comma + 1) : result;
+    const isImage = (file.type || '').startsWith('image/');
+    attachments.value.push({
+      id: ++attachmentSeq,
+      name: file.name || `adjunto-${attachmentSeq}`,
+      mime: file.type || 'application/octet-stream',
+      dataBase64,
+      // Vista previa solo para imágenes (no aplica a otros tipos).
+      previewUrl: isImage ? URL.createObjectURL(file) : ''
+    });
+  };
+  reader.readAsDataURL(file);
+}
+
+/** Agrega varios archivos respetando el máximo permitido. */
+function addFiles(fileList) {
+  const files = Array.from(fileList || []);
+  for (const file of files) {
+    if (attachments.value.length >= MAX_ATTACHMENTS) {
+      break;
+    }
+    addFile(file);
+  }
+}
+
+/** Quita un adjunto y libera su URL de vista previa. */
+function removeAttachment(id) {
+  const index = attachments.value.findIndex((attachment) => attachment.id === id);
+  if (index < 0) {
+    return;
+  }
+  const [removed] = attachments.value.splice(index, 1);
+  if (removed.previewUrl) {
+    URL.revokeObjectURL(removed.previewUrl);
+  }
+}
+
+/** Vacía la lista de adjuntos liberando las URLs de vista previa. */
+function clearAttachments() {
+  for (const attachment of attachments.value) {
+    if (attachment.previewUrl) {
+      URL.revokeObjectURL(attachment.previewUrl);
+    }
+  }
+  attachments.value = [];
+}
+
+/** Abre el selector de archivos. */
+function openFilePicker() {
+  fileInput.value?.click();
+}
+
+function handleFileChange(event) {
+  addFiles(event.target.files);
+  // Permite volver a elegir el mismo archivo más adelante.
+  event.target.value = '';
+}
+
+/**
+ * Maneja el pegado. Si el portapapeles trae imágenes, las convierte en adjuntos
+ * y evita que se pegue basura binaria en el textarea. Si trae texto, no hace
+ * nada especial: el navegador lo pega normalmente.
+ */
+function handlePaste(event) {
+  if (!props.allowAttachments) {
+    return;
+  }
+  const items = Array.from(event.clipboardData?.items || []);
+  const imageFiles = items
+    .filter((item) => item.kind === 'file' && (item.type || '').startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  if (imageFiles.length > 0) {
+    event.preventDefault();
+    addFiles(imageFiles);
+  }
+}
+
+/** Enter envía; Shift+Enter inserta un salto de línea. */
+function handleKeydown(event) {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    submit();
+  }
+}
+
+/** Valida y emite el texto (y los adjuntos); después limpia el campo. */
+function submit() {
+  const value = text.value.trim();
+  if (props.disabled) {
+    return;
+  }
+  if (!value && attachments.value.length === 0) {
+    return;
+  }
+  emit('send', {
+    message: value,
+    attachments: attachments.value.map((attachment) => ({
+      name: attachment.name,
+      mime: attachment.mime,
+      dataBase64: attachment.dataBase64
+    }))
+  });
   text.value = '';
+  clearAttachments();
+  notice.value = '';
 }
 </script>
 
 <template>
-  <div class="flex items-center gap-2">
-    <i class="fa-solid fa-chevron-right select-none text-[10px] text-steel" aria-hidden="true"></i>
-    <input
-      v-model="text"
-      type="text"
-      :placeholder="placeholder"
-      :disabled="disabled"
-      class="console-font min-w-0 flex-1 rounded border border-sky/70 bg-white px-2 py-1 text-xs text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50 disabled:opacity-50"
-      @keydown.enter.prevent="submit"
-    />
-    <button
-      type="button"
-      class="flex items-center gap-1.5 rounded border border-navy bg-navy px-2 py-1 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
-      :disabled="disabled"
-      title="Enviar la instrucción"
-      aria-label="Enviar la instrucción"
-      @click="submit"
-    >
-      <i class="fa-solid fa-paper-plane text-[10px]" aria-hidden="true"></i>
-      Enviar
-    </button>
+  <div class="flex flex-col gap-1.5">
+    <!-- Vista previa de adjuntos: miniatura para imágenes, nombre para el resto. -->
+    <div v-if="allowAttachments && attachments.length > 0" class="flex flex-wrap gap-2">
+      <div
+        v-for="attachment in attachments"
+        :key="attachment.id"
+        class="flex items-center gap-2 rounded border border-sky/70 bg-ice/60 px-2 py-1"
+      >
+        <img
+          v-if="attachment.previewUrl"
+          :src="attachment.previewUrl"
+          :alt="attachment.name"
+          class="h-8 w-8 rounded object-cover"
+        />
+        <i v-else class="fa-solid fa-image text-steel" aria-hidden="true"></i>
+        <span class="console-font max-w-[120px] truncate text-[10px] text-navy" :title="attachment.name">
+          {{ attachment.name }}
+        </span>
+        <button
+          type="button"
+          class="rounded px-1 text-[10px] text-sky transition hover:text-red-600"
+          title="Quitar adjunto"
+          aria-label="Quitar adjunto"
+          @click="removeAttachment(attachment.id)"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    </div>
+
+    <div class="flex items-end gap-2">
+      <i class="fa-solid fa-chevron-right select-none pb-2 text-[10px] text-steel" aria-hidden="true"></i>
+      <textarea
+        ref="textarea"
+        v-model="text"
+        rows="1"
+        :placeholder="placeholder"
+        :disabled="disabled"
+        class="console-font max-h-24 min-h-[30px] min-w-0 flex-1 resize-none rounded border border-sky/70 bg-white px-2 py-1 text-xs text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50 disabled:opacity-50"
+        @keydown="handleKeydown"
+        @paste="handlePaste"
+      ></textarea>
+
+      <!-- Input de archivos oculto + botón de adjuntar (opcional). -->
+      <template v-if="allowAttachments">
+        <input
+          ref="fileInput"
+          type="file"
+          accept="image/*"
+          multiple
+          class="hidden"
+          @change="handleFileChange"
+        />
+        <button
+          type="button"
+          class="rounded border border-steel/70 bg-white p-1.5 text-steel transition hover:bg-ice hover:text-navy disabled:opacity-40"
+          title="Adjuntar imagen"
+          aria-label="Adjuntar imagen"
+          :disabled="disabled"
+          @click="openFilePicker"
+        >
+          <i class="fa-solid fa-paperclip text-xs" aria-hidden="true"></i>
+        </button>
+      </template>
+
+      <button
+        type="button"
+        class="flex items-center gap-1.5 rounded border border-navy bg-navy px-2 py-1 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
+        :disabled="disabled"
+        title="Enviar la instrucción"
+        aria-label="Enviar la instrucción"
+        @click="submit"
+      >
+        <i class="fa-solid fa-paper-plane text-[10px]" aria-hidden="true"></i>
+        Enviar
+      </button>
+    </div>
+
+    <!-- Aviso del último problema de adjuntos (por ejemplo, tamaño excedido). -->
+    <p v-if="notice" class="console-font text-[10px] text-mid">{{ notice }}</p>
   </div>
 </template>

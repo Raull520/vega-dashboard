@@ -31,7 +31,8 @@ vega-dashboard/
 │  │  ├─ wsHub.js               # Servidor WebSocket y enrutamiento de mensajes
 │  │  ├─ spawnCommand.js        # Lanza procesos hijos de forma segura (Windows/POSIX)
 │  │  ├─ gizmo.js               # Consulta tareas pendientes de Gizmo (DEMO/APP)
-│  │  └─ gizmoManager.js        # Orquesta los turnos de trabajo del agente Gizmo
+│  │  ├─ gizmoManager.js        # Orquesta los turnos de trabajo del agente Gizmo
+│  │  └─ attachments.js         # Escribe/limpia adjuntos temporales (procesos y chat)
 │  └─ scripts/
 │     ├─ check-quoting.js       # Verifica el entrecomillado de Windows
 │     ├─ fake-opencode.js       # Doble de prueba (imprime sus argumentos)
@@ -53,12 +54,13 @@ vega-dashboard/
 │        ├─ ModulePicker.vue    # Modal para elegir qué proyectos cargar como módulos
 │        ├─ CameraGrid.vue      # Grilla central: todos los módulos cargados a la vez
 │        ├─ CameraCard.vue      # Una cámara: módulo + estado + consola + comando
-│        ├─ MainConsole.vue     # Consola principal plegable al pie + objetivo
+│        ├─ MainConsole.vue     # Consola: cabecera + chat/terminal + compositor (panel flotante)
 │        ├─ ConsoleDrawer.vue   # Panel de logs plegable
 │        ├─ CommandInput.vue    # Campo para escribir una instrucción
 │        ├─ StatusBadge.vue     # Etiqueta de estado del módulo
-│        ├─ GizmoAssistant.vue  # Asistente flotante: tareas pendientes de Gizmo
-│        └─ GizmoWork.vue       # Sección "Trabajar tareas": elección y progreso
+│        ├─ GizmoAssistant.vue  # Botón flotante que abre el panel de chat de Gizmo
+│        ├─ GizmoTaskPicker.vue # Chips de módulos con tareas (opciones por defecto)
+│        └─ ChatConversation.vue # Conversación estilo WhatsApp de la consola de Gizmo
 ├─ package.json                 # Scripts raíz (install, dev, build, check)
 ├─ README.md                    # Guía rápida de instalación y uso
 └─ AGENTS.md                    # Este archivo
@@ -101,10 +103,11 @@ paneles, header) son **blancas**, y el texto principal es `night` (oscuro).
   hacia blanco y `mist`); las superficies como módulos, paneles y el header
   son **blancas**. Los inset (barras, chips, filas hover, toolbars) usan
   `ice/60` o `mist`.
-- **Excepción de consola (única zona oscura)**: los paneles de terminal
-  (`ConsoleDrawer.vue` y la conversación del orquestador en `MainConsole.vue`)
-  se mantienen **oscuros** (`night` de fondo, texto `ice`) a propósito, para
-  leer mejor los logs monoespaciados. Deben quedar claramente delimitados.
+- **Excepción de consola (única zona oscura)**: el panel de terminal
+  (`ConsoleDrawer.vue`, que `MainConsole.vue` usa para el orquestador y los
+  módulos) se mantiene **oscuro** (`night` de fondo, texto `ice`) a propósito,
+  para leer mejor los logs monoespaciados. Las conversaciones de Gizmo (panel
+  principal y cámaras) usan `ChatConversation.vue` en superficie clara.
 - **Excepción semántica de color**: la paleta no incluye rojo. El rojo
   (`red-100`/`red-300`/`red-700`) se usa **solo** para el estado/acción de
   peligro (`error`, desactivar, avisos de fallo). Todo lo demás usa la paleta.
@@ -189,15 +192,26 @@ zonas:
    con el mismo botón (*Mostrar módulos*).
 3. **Grilla de cámaras** (`CameraGrid.vue`, centro): muestra **todos los
    módulos cargados a la vez**, cada uno en una tarjeta (`CameraCard.vue`) con
-   su nombre, su `kind`, su estado, su **consola de salida en vivo**
-   (`ConsoleDrawer.vue`) y su barra de comando (`CommandInput.vue`). Al resaltar
-   un módulo en la barra lateral, la grilla lo trae a la vista con un scroll
-   suave.
-4. **Consola principal** (`MainConsole.vue`, al pie): consola plegable del
-   workspace. Su lista de objetivos incluye el **Orquestador (gentle-ai)**
-   (`__main__`), **Gizmo (asistente)** (`__gizmo__`) y los **módulos cargados**.
-   El panel muestra la **conversación/estado del objetivo seleccionado**, no
-   siempre la del orquestador.
+   su nombre, su `kind`, su **consumo de tokens/costo** (solo números), su
+   **conversación en vivo** en formato chat (`ChatConversation.vue`, las burbujas
+   de Gizmo a la izquierda; el `stdout`/`stderr`/`debug` como detalle atenuado) y
+   su barra de comando (`CommandInput.vue`, con **adjuntos**). La barra de comando
+   le habla a la **sesión de Gizmo de ESE módulo** (`gizmo:chat` con el id del
+   módulo). Cada tarjeta tiene un botón para **abrir el proyecto en una pestaña**
+   (`http://localhost/<carpeta>/`) y su botón de foco. Al resaltar un módulo en la
+   barra lateral, la grilla lo trae a la vista con un scroll suave.
+4. **Consola de Gizmo (flotante)** (`MainConsole.vue` dentro del panel de
+   `GizmoAssistant.vue`): ya **no** está anclada al pie. Al hacer click en el
+   **botón flotante de Gizmo** (sin arrastrar), el botón se **pega a la esquina
+   más cercana** y despliega un **panel de chat flotante**; cerrarlo lo vuelve a
+   esconder. Así la grilla de cámaras usa todo el alto. La lista de objetivos
+   incluye el **Orquestador (gentle-ai)** (`__main__`), **Gizmo (asistente)**
+   (`__gizmo__`, el **default**) y los **módulos cargados**. Con el objetivo
+   Gizmo el panel es una **conversación estilo WhatsApp** (`ChatConversation.vue`:
+   lo que dice Gizmo a la izquierda, lo que escribís vos a la derecha) y arriba
+   aparece una franja compacta con el progreso de los workers. Cerrar/abrir el
+   panel **no reinicia la sesión** (el estado vive en `useBridge.js` y la sesión
+   en el bridge, no en el DOM).
 
 **Grilla equilibrada y modo foco**: la cantidad de columnas se calcula según los
 módulos cargados (`ceil(sqrt(n))`), así 4 módulos forman una **cruz 2x2** que
@@ -251,11 +265,17 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 | `log`              | `{ projectId, stream, line, ts }`         | Cada línea de salida del proceso         |
 | `process:exit`     | `{ projectId, code, signal }`             | Al terminar una ejecución                |
 | `concurrency:state`| `{ max }`                                 | Al conectar y al cambiar la concurrencia |
-| `gizmo:module`     | `{ projectId, state, sessionId?, question?, summary?, error? }` | Cada cambio de estado de un worker de Gizmo |
+| `gizmo:module`     | `{ projectId, state, sessionId?, question?, summary?, error?, usage? }` | Cada cambio de estado de un worker de Gizmo |
+| `gizmo:targets`    | `{ targets: [{ projectId, cwd, name, kind, hasPackageJson, hasGit }] }` | Al resolver los módulos elegidos; el frontend carga una cámara por target |
 | `error`            | `{ message }`                             | Ante un mensaje o acción inválida        |
 
 `status` es uno de: `idle`, `active`, `gentle-running`, `error`, `stopped`.
-`stream` es uno de: `stdout`, `stderr`, `gentle`, `gizmo`.
+`stream` es uno de: `stdout`, `stderr`, `gentle`, `gizmo`, `system`, `debug`.
+`system` son mensajes de ciclo de vida del chat de Gizmo (p. ej. *"Arrancando 2
+worker(s): ..."*); `debug` son los logs internos de opencode (arranque,
+`level=INFO`, `[skill-registry]`) y la consola los oculta por defecto. El valor
+`user` es una convención **solo del frontend** (eco local del mensaje que
+escribió el usuario): el bridge nunca lo emite.
 `state` de Gizmo es uno de: `queued`, `working`, `awaiting`, `done`, `error`.
 
 **Frontend → Bridge**
@@ -267,13 +287,16 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 | `agent:prompt`    | `{ projectId, cwd, message, agent?, attachments? }` | Lanza `opencode run` (objetivo + adjuntos) |
 | `set:concurrency` | `{ max }`                                 | Cambia el límite de concurrencia (0 = ∞)   |
 | `scan:request`    | `{ basePath }`                            | Pide un escaneo por WebSocket              |
-| `gizmo:work`      | `{ targets: [{ projectId, cwd, name }] }` | Pone a trabajar a Gizmo en varios módulos  |
-| `gizmo:chat`      | `{ targetId, cwd, name, message }`        | Envía un mensaje de chat a Gizmo (continúa la sesión) |
+| `gizmo:work`      | `{ names: [...], cwd }` o `{ targets: [...] }` | Pone a trabajar a Gizmo en varios módulos (por nombre o ya resueltos) |
+| `gizmo:chat`      | `{ targetId, cwd, name, message, start?, attachments? }` | Envía un mensaje de chat a Gizmo (continúa la sesión). Con el id de un módulo, le habla a la sesión de ESE módulo |
 | `gizmo:answer`    | `{ projectId, answer }`                   | Responde una pregunta y continúa la sesión |
 | `gizmo:stop`      | `{ projectId }`                           | Detiene el worker de Gizmo de un módulo    |
 
 `attachments` es un array de `{ name, mime, dataBase64 }` (máximo 3, ~8 MB cada
 uno; los más grandes se rechazan con un mensaje `error`). `agent` es opcional.
+En `gizmo:chat`, `start: true` es el arranque automático que hace el frontend al
+abrir la consola de Gizmo: el bridge reencuadra al agente con la ruta base y el
+protocolo de trabajo.
 
 `projectId` puede ser un proyecto real o un objetivo virtual: `__main__` (la
 consola principal / orquestador) o `__gizmo__` (el asistente Gizmo). Los eventos
@@ -292,12 +315,15 @@ recargar (acotada para que el botón siempre quede dentro de la ventana).
 
 - Sobre el botón se muestra una **insignia** con el total de tareas pendientes
   (roja si hay tareas en `FAILED_TESTING`).
-- Un **click sin arrastre** abre un **panel** con el total, el **desglose por
-  entorno** (DEMO / APP) y por módulo, la hora de actualización y un **botón de
-  refresco** que vuelve a consultar.
-- Al montar hace una consulta y luego refresca bajo demanda. El componente no
-  conoce el bridge: recibe una función `fetchTasks` (en `App.vue` es
-  `fetchGizmoTasks` de `useBridge.js`, que pega contra `GET /api/gizmo/tasks`).
+- Un **click sin arrastre** abre/cierra el **panel flotante de chat**. Al
+  abrirlo, el botón se **pega a la esquina más cercana** y el panel crece hacia
+  adentro (no lo tapa). El panel recibe su contenido por **slot** (`MainConsole`).
+  Cerrar/abrir no reinicia la sesión. El desglose de tareas ya no vive en un
+  panel aparte: lo muestra Gizmo en la propia conversación.
+- Al montar hace una consulta (para la insignia) y luego refresca cuando
+  corresponde. El componente no conoce el bridge: recibe una función
+  `fetchTasks` (en `App.vue` es `fetchGizmoTasks` de `useBridge.js`, que pega
+  contra `GET /api/gizmo/tasks`).
 
 **Resolución de tokens (sin secretos en el repo).** Por entorno, el bridge usa
 las variables de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` si están
@@ -310,21 +336,34 @@ las APIs y envía al frontend solo el resumen agregado. Si a un entorno le falta
 configuración, ese entorno se reporta con `ok: false` y un `error`, y el otro
 entorno sigue funcionando.
 
-### Trabajar tareas (Gizmo en paralelo)
+### Trabajar tareas (Gizmo en paralelo, elegido desde el chat)
 
-Dentro del panel de Gizmo, el botón **Trabajar tareas** despliega la sección
-`GizmoWork.vue`. Ahí se eligen los módulos con tareas pendientes (la lista sale
-del resumen de tareas, deduplicada por nombre) y el botón *Poner a trabajar*
-lanza a Gizmo sobre todos los elegidos **en paralelo y en segundo plano**.
+La elección de módulos vive en el **chat de Gizmo**. Al abrir la consola, el
+frontend muestra **por defecto** los módulos con tareas pendientes como **chips
+seleccionables** (`GizmoTaskPicker.vue`, con su cantidad y una marca roja si hay
+`FAILED_TESTING`). El usuario elige uno o varios y presiona *Trabajar (N)*; el
+frontend manda `gizmo:work { names, cwd }` y el bridge hace el resto.
 
-- En `App.vue`, cada nombre elegido se traduce a un objetivo
-  `{ projectId, cwd, name }` (si el módulo no estaba cargado, se agrega a la
-  grilla de cámaras) y se envía `gizmo:work`.
-- En el bridge, `gizmoManager.js` mantiene **un worker por módulo** con una
-  máquina de estados. Los workers son independientes: varios corren a la vez.
-- El progreso de cada módulo aparece como líneas en su consola (stream
-  `gizmo`) y como una fila de estado dentro del panel. Los estados se muestran
-  en español.
+- El bridge **resuelve cada nombre contra las carpetas reales** que hay bajo la
+  ruta base (match normalizado: `MOVILNET-SELLER` matchea `movilnet-seller`). Si
+  un nombre no coincide con ninguna carpeta, lo avisa por el chat y **no inventa
+  una ruta**.
+- Resueltos los targets, el bridge emite `gizmo:targets`; el frontend **carga
+  una cámara por módulo**, así los procesos corren **en paralelo** y ves cada uno
+  en su tarjeta. `gizmoManager.js` mantiene **un worker por módulo** con su
+  máquina de estados.
+- El bridge consulta las tareas **una sola vez** (`fetchGizmoTasksDetailed`) y le
+  **siembra a cada worker las de SU módulo** en la instrucción inicial, con un
+  "NO vuelvas a buscar tareas": cada worker arranca sabiendo qué hacer y **no
+  repite** el proceso de búsqueda. Si la consulta falla, el worker las busca por
+  su cuenta.
+- Además, el primer turno (`start: true`) le pasa a Gizmo la ruta base para que
+  consulte y **resuma** las tareas. Si el usuario responde por texto, Gizmo puede
+  cerrar el turno con `[[VEGA_WORK]] <carpetas separadas por coma> [[/VEGA_WORK]]`
+  y el bridge arranca los workers igual (mismo camino de resolución).
+- El progreso de cada módulo aparece como una fila de estado en la **franja
+  compacta del chat** (con las preguntas y su caja de respuesta) y como líneas
+  en la consola del módulo (stream `gizmo`). Los estados se muestran en español.
 
 **Máquina de estados del worker**
 
@@ -353,11 +392,17 @@ reenvían como log.
 Gizmo cierra cada turno con uno de estos bloques de texto:
 
 - `[[VEGA_QUESTION]] ... [[/VEGA_QUESTION]]` → necesita una decisión. El bridge
-  deja el worker en `awaiting` y el panel muestra la pregunta con un campo para
-  responder. Al responder, el bridge relanza el turno con **la misma sesión**
-  (`--session <id>`) y la respuesta del usuario.
+  deja el worker en `awaiting` y la franja del chat muestra la pregunta con un
+  campo para responder. Al responder, el bridge relanza el turno con **la misma
+  sesión** (`--session <id>`) y la respuesta del usuario.
 - `[[VEGA_DONE]] ... [[/VEGA_DONE]]` → terminó el módulo. El bridge deja el
-  worker en `done` y el panel muestra el resumen.
+  worker en `done` y la franja muestra el resumen.
+- `[[VEGA_WORK]] ... [[/VEGA_WORK]]` (solo el chat de Gizmo) → arrancá workers
+  para esos módulos. El bridge resuelve los nombres contra la ruta base y lanza
+  un worker por módulo; también emite una línea `system` en el chat.
+
+Las líneas que contienen un marcador `[[VEGA_...]]` **no se muestran** en la
+conversación: son protocolo, no charla.
 
 Así se conserva la regla de "preguntar antes de hacer": el relay (pregunta →
 respuesta → misma sesión) mantiene viva la conversación aunque cada turno sea un
@@ -385,27 +430,28 @@ tomó por ser simple y robusta. El objetivo `__main__` funciona igual.
 
 ### Consola principal y objetivos (T16–T18)
 
-La **Consola principal** (`frontend/src/components/MainConsole.vue`) es una
-consola a nivel de workspace, **anclada al pie de la ventana y plegable**.
-Plegada muestra una barra de composición compacta; desplegada revela el panel
-de conversación por encima. El panel muestra la **conversación/estado del
-objetivo seleccionado** (ya no está fijo al orquestador). Desde ahí se escribe
-(o pega) una instrucción y se elige un **objetivo**:
+La **Consola** (`frontend/src/components/MainConsole.vue`) es el contenido del
+**panel flotante** que abre el botón de Gizmo (ya no está anclada al pie). Muestra
+la **conversación/estado del objetivo seleccionado** y su **default es Gizmo**
+(`__gizmo__`), no el orquestador. Desde ahí se escribe (o pega) una instrucción y
+se elige un **objetivo** (el selector sigue disponible):
 
 - **Orquestador (gentle-ai)** — valor `__main__`. Es un objetivo *virtual*: corre
   `opencode run` en el `cwd` del workspace con el agente `gentle-orchestrator`,
   NO ocupa un lugar de concurrencia y NO necesita `process:start`. Su salida
   llega con `projectId: '__main__'` y se muestra en el panel del orquestador.
 - **Gizmo (asistente)** — valor `__gizmo__`. Es un *chat interactivo* con el
-  agente `gizmo` (por ejemplo: consultar tareas pendientes, listar módulos o
-  preguntar sobre cuál trabajar). Funciona como una conversación real: cada
+  agente `gizmo`, mostrado como una **conversación estilo WhatsApp** (Gizmo a la
+  izquierda, vos a la derecha). Funciona como una conversación real: cada
   mensaje es **un turno** `opencode run --agent gizmo` headless y el siguiente
-  mensaje **continúa la misma sesión** con `--session <id>`. En el **primer**
-  turno el bridge antepone una línea que aclara que no hay interfaz interactiva
-  y que la herramienta `question` no está disponible, para que Gizmo pregunte
-  en texto. Su salida llega con `projectId: '__gizmo__'` y stream `gizmo`. Como
-  `__main__`, es virtual: no ocupa concurrencia ni necesita `process:start`. Los
-  adjuntos **todavía no están soportados** en esta ruta de chat.
+  mensaje **continúa la misma sesión** con `--session <id>`. Al abrir la consola
+  con este objetivo, el frontend manda el primer turno con `start: true`: el
+  bridge le pasa a Gizmo la **ruta base**, le pide que te pregunte qué módulos
+  trabajar y le enseña el marcador `[[VEGA_WORK]]` para arrancar los workers. Su
+  salida llega con `projectId: '__gizmo__'` (los textos con stream `gizmo`, el
+  ciclo de vida con `system`). Como `__main__`, es virtual: no ocupa concurrencia
+  ni necesita `process:start`. Los adjuntos **todavía no están soportados** en
+  esta ruta de chat.
 - **Un módulo** — corre en la carpeta del módulo con el agente
   `gentle-ai-worker` y su salida se ve en la consola de ese módulo.
 
@@ -474,6 +520,11 @@ viven las apps servidas por nginx.
   línea de comando. Esto también arregla los turnos de chat de Gizmo.
 - **No se ve la respuesta de OpenCode**: revisá la consola del módulo. Si
   aparece `[spawn error]`, probablemente `opencode` no está en el PATH.
+- **OpenCode se queda "trabajando" y nunca responde**: `opencode run` NO lee
+  `stdin`, pero si lo dejamos abierto (es un pipe) queda esperando entrada para
+  siempre. `spawnCommand.js` **cierra el stdin del hijo** (`child.stdin.end()`)
+  antes de devolverlo. Sin esto, todo turno se colgaba en `working` y el chat de
+  Gizmo respondía *"Gizmo is busy on this target"*.
 
 ## 8. Convenciones para contribuir
 
