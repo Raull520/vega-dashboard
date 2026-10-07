@@ -19,12 +19,19 @@
  * FAILED_TESTING). El resto usa la paleta del tema.
  */
 import { computed, onMounted, ref } from 'vue';
+import GizmoTokenModal from './GizmoTokenModal.vue';
 
 const props = defineProps({
   // Función que consulta el resumen de tareas de Gizmo (requerida).
   fetchTasks: {
     type: Function,
     required: true
+  },
+  // Guarda y valida el token de un entorno (POST /api/gizmo/tokens). Si no
+  // viene, el botón de reemplazo y el modal no se ofrecen.
+  saveToken: {
+    type: Function,
+    default: null
   },
   // ¿Hay conexión con el bridge? Si no, no se puede pedir trabajo.
   connected: {
@@ -94,6 +101,35 @@ const failedEnvironments = computed(() => {
 // ¿Falló algún entorno? (config incompleta, HTTP o red)
 const hasFailures = computed(() => failedEnvironments.value.length > 0);
 
+// ---------------------------------------------------------------------------
+// Reemplazo de token: un error de autenticación (401/403 o mensaje de token
+// vencido) habilita el modal para pegar un token nuevo sin editar archivos.
+// ---------------------------------------------------------------------------
+const AUTH_ERROR_PATTERN = /401|403|autentic|vencid/i;
+
+// Entornos que fallaron por autenticación (subconjunto de los fallidos).
+const authFailedEnvironments = computed(() =>
+  failedEnvironments.value.filter((env) => AUTH_ERROR_PATTERN.test(env.error || ''))
+);
+
+// Modal abierto, entornos a mostrar y bandera de auto-apertura (una por montaje).
+const tokenModalOpen = ref(false);
+const tokenEnvironments = ref([]);
+const autoOpened = ref(false);
+
+/** Abre el modal con los entornos indicados (o con todos los fallidos). */
+function openTokenModal(envs) {
+  tokenEnvironments.value =
+    Array.isArray(envs) && envs.length ? envs : failedEnvironments.value;
+  tokenModalOpen.value = true;
+}
+
+/** Tras guardar un token: cierra el modal y vuelve a consultar las tareas. */
+function handleTokenSaved() {
+  tokenModalOpen.value = false;
+  refresh();
+}
+
 // Cantidad de módulos elegidos (por nombre, sin duplicar entre entornos) y si
 // se puede pedir trabajo.
 const selectedCount = computed(() => selected.value.size);
@@ -131,6 +167,13 @@ async function refresh() {
     error.value = err?.message || 'No se pudieron consultar las tareas.';
   } finally {
     loading.value = false;
+  }
+
+  // Auto-abrimos el modal UNA vez por montaje si algún entorno falló por
+  // autenticación (token vencido). Sólo si el padre nos dio `saveToken`.
+  if (!autoOpened.value && props.saveToken && authFailedEnvironments.value.length > 0) {
+    autoOpened.value = true;
+    openTokenModal(authFailedEnvironments.value);
   }
 }
 
@@ -207,6 +250,18 @@ onMounted(refresh);
           <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
           <span><span class="font-semibold">{{ env.name }}:</span> {{ env.error }}</span>
         </p>
+        <!-- Reemplazo manual del token: abre el modal con los entornos fallidos. -->
+        <button
+          v-if="saveToken"
+          type="button"
+          class="flex items-center gap-1.5 rounded-md border border-steel bg-white px-2 py-1 text-[11px] font-semibold text-navy transition hover:bg-ice"
+          title="Reemplazar el token de un entorno vencido"
+          aria-label="Reemplazar token"
+          @click="openTokenModal(failedEnvironments)"
+        >
+          <i class="fa-solid fa-key" aria-hidden="true"></i>
+          Reemplazar token
+        </button>
       </div>
 
       <!-- Estado: sin módulos con tareas (solo si no hubo fallos). -->
@@ -328,4 +383,13 @@ onMounted(refresh);
       </button>
     </template>
   </section>
+
+  <!-- Modal para reemplazar tokens vencidos (valida contra el bridge). -->
+  <GizmoTokenModal
+    :open="tokenModalOpen"
+    :environments="tokenEnvironments"
+    :save-token="saveToken"
+    @close="tokenModalOpen = false"
+    @saved="handleTokenSaved"
+  />
 </template>

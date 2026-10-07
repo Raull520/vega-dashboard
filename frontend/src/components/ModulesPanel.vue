@@ -36,6 +36,11 @@ defineProps({
     type: Function,
     default: null
   },
+  // Función que guarda/valida el token de un entorno (para el modal de reemplazo).
+  saveToken: {
+    type: Function,
+    default: null
+  },
   // Función que escanea la ruta base (para "Módulos sin tareas").
   scan: {
     type: Function,
@@ -83,6 +88,7 @@ const emit = defineEmits(['work', 'add-modules']);
       <GizmoTaskPicker
         v-if="fetchTasks"
         :fetch-tasks="fetchTasks"
+        :save-token="saveToken"
         :connected="connected"
         :busy="busy"
         @work="emit('work', $event)"

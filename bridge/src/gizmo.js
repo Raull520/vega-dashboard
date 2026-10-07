@@ -6,13 +6,16 @@
  * pendientes y devolver un resumen agregado por entorno y por módulo.
  *
  * IMPORTANTE (seguridad): las URLs (incluyen correos personales) y los tokens
- * NUNCA se escriben en este archivo ni en el repositorio. Se leen en runtime
- * desde el archivo del agente Gizmo (o desde variables de entorno) y jamás se
- * imprimen en logs.
+ * NUNCA se escriben en este archivo ni se imprimen en logs. Las URLs y el token
+ * por defecto se leen en runtime del archivo del agente Gizmo (`agents/gizmo.md`
+ * instalado en el directorio global); el token VIVO puede venir de una variable
+ * de entorno o del store local (gitignored), que siempre ganan al default.
  */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+import { getStoredToken } from './gizmoTokens.js';
 
 // Estados de tarea que Gizmo considera "pendientes" y que pedimos a la API.
 const REQUESTED_STATUSES = ['PENDING', 'FAILED_TESTING'];
@@ -27,6 +30,22 @@ function resolveAgentFile() {
     return process.env.GIZMO_AGENT_FILE;
   }
   return path.join(os.homedir(), '.config', 'opencode', 'agent', 'gizmo.md');
+}
+
+/**
+ * Resuelve el token efectivo de un entorno con la cadena de prioridad
+ * `env -> store -> parsedAgentToken`:
+ *   1. la variable de entorno (override externo o valor inyectado por el store);
+ *   2. el token del store local (gitignored);
+ *   3. el valor por defecto parseado del archivo del agente.
+ *
+ * @param {'DEMO'|'APP'} name
+ * @param {string|null} parsedToken token por defecto leído del archivo
+ * @returns {string|null}
+ */
+export function resolveToken(name, parsedToken) {
+  const fromEnv = name === 'DEMO' ? process.env.GIZMO_DEMO_TOKEN : process.env.GIZMO_APP_TOKEN;
+  return fromEnv || getStoredToken(name) || parsedToken || null;
 }
 
 /**
@@ -61,13 +80,12 @@ async function resolveEnvironments() {
     {
       name: 'DEMO',
       url: urls[0] || null,
-      // La variable de entorno tiene prioridad sobre el valor del archivo.
-      token: process.env.GIZMO_DEMO_TOKEN || parsedDemoToken
+      token: resolveToken('DEMO', parsedDemoToken)
     },
     {
       name: 'APP',
       url: urls[1] || null,
-      token: process.env.GIZMO_APP_TOKEN || parsedAppToken
+      token: resolveToken('APP', parsedAppToken)
     }
   ];
 }
@@ -198,6 +216,56 @@ async function fetchEnvironment(environment) {
     return { name: result.name, ok: false, error: result.error };
   }
   return summarizeEnvironment(result.name, result.tasks);
+}
+
+/**
+ * Valida un token CANDIDATO contra la API de un entorno, sin tocar el store.
+ * La URL se resuelve del archivo del agente; el token nuevo se usa solo para
+ * esta llamada. Nunca lanza ni expone el token.
+ *
+ * @param {string} environmentName 'DEMO' o 'APP'
+ * @param {string} token token candidato
+ * @returns {Promise<{ok:true}|{ok:false, error:string}>}
+ */
+export async function validateToken(environmentName, token) {
+  const name = typeof environmentName === 'string' ? environmentName.trim().toUpperCase() : '';
+  if (name !== 'DEMO' && name !== 'APP') {
+    return { ok: false, error: `Entorno no válido: ${environmentName ?? ''}` };
+  }
+  const candidate = typeof token === 'string' ? token.trim() : '';
+  if (!candidate) {
+    return { ok: false, error: 'El token está vacío' };
+  }
+
+  let environmentsConfig;
+  try {
+    environmentsConfig = await resolveEnvironments();
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo resolver la configuración' };
+  }
+
+  const environment = environmentsConfig.find((env) => env.name === name);
+  if (!environment?.url) {
+    return { ok: false, error: 'Configuración incompleta' };
+  }
+
+  try {
+    const response = await fetch(environment.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${candidate}`
+      },
+      body: JSON.stringify({ status: REQUESTED_STATUSES })
+    });
+
+    if (!response.ok) {
+      return { ok: false, error: `HTTP ${response.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error de red' };
+  }
 }
 
 /**

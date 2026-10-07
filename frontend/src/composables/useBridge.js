@@ -408,6 +408,40 @@ export function useBridge() {
   }
 
   /**
+   * Reemplaza el token de un entorno de Gizmo (POST /api/gizmo/tokens). El
+   * bridge lo valida contra la API y recién ahí lo persiste. No lanza: devuelve
+   * `{ ok, environment }` o `{ ok: false, error }`.
+   */
+  async function saveGizmoToken({ environment, token } = {}) {
+    if (!environment || !token) {
+      return { ok: false, error: 'Faltan el entorno o el token' };
+    }
+    try {
+      const response = await fetch(`${httpBase}/api/gizmo/tokens`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ environment, token })
+      });
+      return await response.json();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  /**
+   * Estado de configuración de los tokens de Gizmo (GET /api/gizmo/tokens).
+   * Devuelve `{ ok, environments: [{ name, configured }] }`; nunca los valores.
+   */
+  async function fetchGizmoTokenStatus() {
+    try {
+      const response = await fetch(`${httpBase}/api/gizmo/tokens`);
+      return await response.json();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  /**
    * Lista las sesiones de opencode de un directorio (para "volver" a una
    * conversación anterior). No lanza: devuelve `{ ok, sessions }` o
    * `{ ok: false, error }`.
@@ -664,6 +698,8 @@ export function useBridge() {
     gizmoTargets,
     scan,
     fetchGizmoTasks,
+    saveGizmoToken,
+    fetchGizmoTokenStatus,
     fetchCommands,
     fetchSessions,
     fetchSessionMessages,

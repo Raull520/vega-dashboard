@@ -56,6 +56,7 @@ const {
   fetchGizmoTasks,
   fetchSessions,
   fetchModels,
+  saveGizmoToken,
   scan,
   sendPrompt,
   sendGizmoChat,
@@ -476,6 +477,7 @@ watch(gizmoTargets, (targets) => {
         :last-error="lastError"
         :busy="gizmoChatBusy"
         :fetch-tasks="fetchGizmoTasks"
+        :save-token="saveGizmoToken"
         :scan="scan"
         :base-path="basePath"
         :loaded-ids="loadedModules.map((module) => module.id)"

@@ -9,6 +9,9 @@
  *  - GET  /api/health   → { ok: true }
  *  - POST /api/scan     → { basePath, projects: [...] }
  *  - GET  /api/commands → { ok: true, commands: [...] } (slash-commands)
+ *  - GET  /api/gizmo/tasks  → resumen de tareas pendientes (DEMO/APP)
+ *  - GET  /api/gizmo/tokens → { ok, environments: [{ name, configured }] }
+ *  - POST /api/gizmo/tokens → valida y persiste el token de un entorno
  *
  * WebSocket: ws://localhost:<PORT>/ws
  */
@@ -21,7 +24,8 @@ import express from 'express';
 import cors from 'cors';
 
 import { scanProjects } from './src/scanner.js';
-import { fetchGizmoTasks } from './src/gizmo.js';
+import { fetchGizmoTasks, validateToken } from './src/gizmo.js';
+import { applyToEnv, setStoredToken, tokenStatus } from './src/gizmoTokens.js';
 import { listSessions, exportSessionMessages, deleteSession } from './src/sessions.js';
 import { listCommands } from './src/commands.js';
 import { readModelCatalog } from './src/models.js';
@@ -50,6 +54,11 @@ function parseMaxConcurrency(raw) {
 
 // Límite de ejecuciones simultáneas (cupos). 0 = sin límite.
 const DEFAULT_MAX_CONCURRENCY = parseMaxConcurrency(process.env.MAX_CONCURRENCY);
+
+// Sincronizamos `process.env` con el token vivo del store al arrancar, así los
+// procesos hijos de `opencode` heredan el token vigente (la variable externa,
+// si existe, siempre gana). Reemplazar un token vuelve a llamar a applyToEnv().
+applyToEnv();
 
 const app = express();
 // Habilitamos CORS para que el frontend (otro puerto) pueda llamar al bridge.
@@ -107,6 +116,47 @@ app.get('/api/gizmo/tasks', async (_req, res) => {
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || 'Gizmo tasks failed' });
   }
+});
+
+// Estado de configuración de los tokens de Gizmo. Devuelve SOLO booleanos
+// (nunca los valores): `configured` indica si hay token en la variable externa
+// o en el store local. El token por defecto del agente no se cuenta acá.
+app.get('/api/gizmo/tokens', (_req, res) => {
+  const status = tokenStatus();
+  res.json({
+    ok: true,
+    environments: [
+      { name: 'DEMO', configured: Boolean(status.DEMO) },
+      { name: 'APP', configured: Boolean(status.APP) }
+    ]
+  });
+});
+
+// Reemplaza el token de un entorno: primero lo VALIDA contra la API con el
+// token candidato; solo si responde OK lo persiste en el store y lo inyecta en
+// `process.env`. Nunca devuelve ni registra el valor del token.
+app.post('/api/gizmo/tokens', async (req, res) => {
+  const { environment, token } = req.body || {};
+  const name = typeof environment === 'string' ? environment.trim().toUpperCase() : '';
+  if (name !== 'DEMO' && name !== 'APP') {
+    return res.status(400).json({ ok: false, error: `Entorno no válido: ${environment ?? ''}` });
+  }
+  const value = typeof token === 'string' ? token.trim() : '';
+  if (!value) {
+    return res.status(400).json({ ok: false, error: 'El token está vacío' });
+  }
+
+  const validation = await validateToken(name, value);
+  if (!validation.ok) {
+    return res.json({ ok: false, error: validation.error });
+  }
+
+  const stored = setStoredToken(name, value);
+  if (!stored.ok) {
+    return res.json({ ok: false, error: stored.error });
+  }
+
+  res.json({ ok: true, environment: name });
 });
 
 // Slash-commands disponibles para el compositor. Solo exponemos nombre y
