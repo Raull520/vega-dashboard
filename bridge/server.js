@@ -12,7 +12,11 @@
  *
  * WebSocket: ws://localhost:<PORT>/ws
  */
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import express from 'express';
 import cors from 'cors';
 
@@ -151,6 +155,37 @@ app.delete('/api/sessions', async (req, res) => {
     res.status(500).json({ ok: false, error: err.message || 'Session delete failed' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Modo liviano: el bridge sirve el build del frontend (`frontend/dist`) cuando
+// existe, así la app corre sin un servidor Vite residente (y el WebSocket queda
+// en el mismo origen). En desarrollo, sin build, no montamos nada y Vite sigue
+// sirviendo la interfaz.
+// ---------------------------------------------------------------------------
+// Resolvemos `frontend/dist` relativo a la ubicación de ESTE archivo ESM, para
+// que funcione sin importar el directorio desde el que se lance el bridge.
+const BRIDGE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.resolve(BRIDGE_DIR, '../frontend/dist');
+const INDEX_HTML = path.join(DIST_DIR, 'index.html');
+const HAS_DIST = fs.existsSync(INDEX_HTML);
+
+if (HAS_DIST) {
+  // Assets estáticos del build (`/assets/*.js`, `/gizmo.png`, etc.).
+  app.use(express.static(DIST_DIR));
+  // Fallback SPA: cualquier GET/HEAD que NO sea `/api` ni `/ws` y que no haya
+  // matcheado un archivo real devuelve `index.html`. Las rutas de la API se
+  // registran antes (nunca quedan tapadas) y el upgrade `/ws` lo maneja el hub
+  // de WebSockets fuera de Express.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return next();
+    }
+    if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+      return next();
+    }
+    res.sendFile(INDEX_HTML);
+  });
+}
 
 // Cualquier otra ruta devuelve 404 en JSON.
 app.use((_req, res) => {
