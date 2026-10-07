@@ -2,17 +2,18 @@
 /**
  * ModulesPanel.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: ser el panel "Módulos" del menú radial. Ya no gestiona la
- * lista de proyectos (eso quedó obsoleto): ahora es el selector de
- * "Módulos con tareas". Muestra los módulos con tareas pendientes como chips
- * elegibles y, con "Trabajar (N)", pide al bridge que arranque un worker por
- * cada módulo elegido.
+ * Responsabilidad: ser el panel "Módulos" del menú radial. Reúne dos apartados:
+ *  - "Módulos sin tareas": escanea la ruta base (el html) y abre cámaras de los
+ *    módulos elegidos, sin worker de Gizmo.
+ *  - "Módulos con tareas": los módulos con tareas pendientes como chips; con
+ *    "Trabajar (N)" el bridge arranca un worker por cada módulo elegido.
  *
- * No reimplementa la consulta de tareas: delega el fetch y los chips en
- * `GizmoTaskPicker` y sólo aporta el marco (conexión + error del bridge).
- * La ruta base (el `cwd` para `gizmo:work`) la resuelve el padre (App).
+ * No reimplementa la consulta de tareas ni el escaneo: delega en
+ * `GizmoTaskPicker` y `UntaskedModulesPicker` y sólo aporta el marco (conexión +
+ * error del bridge). La ruta base la resuelve el padre (App).
  */
 import GizmoTaskPicker from './GizmoTaskPicker.vue';
+import UntaskedModulesPicker from './UntaskedModulesPicker.vue';
 
 defineProps({
   // ¿Hay conexión con el bridge? Alimenta el punto de estado y habilita el botón.
@@ -34,10 +35,25 @@ defineProps({
   fetchTasks: {
     type: Function,
     default: null
+  },
+  // Función que escanea la ruta base (para "Módulos sin tareas").
+  scan: {
+    type: Function,
+    default: null
+  },
+  // Ruta base a escanear (el html de nginx).
+  basePath: {
+    type: String,
+    default: ''
+  },
+  // Ids de los módulos ya cargados en la grilla.
+  loadedIds: {
+    type: Array,
+    default: () => []
   }
 });
 
-const emit = defineEmits(['work']);
+const emit = defineEmits(['work', 'add-modules']);
 </script>
 
 <template>
@@ -52,8 +68,18 @@ const emit = defineEmits(['work']);
       <span class="truncate">{{ lastError }}</span>
     </p>
 
-    <!-- Selector de módulos con tareas (chips + Trabajar). -->
-    <div class="min-h-0 flex-1 overflow-y-auto p-3">
+    <!-- Módulos sin tareas: escanea el html y abre cámaras de los elegidos. -->
+    <div class="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+      <UntaskedModulesPicker
+        v-if="scan"
+        :scan="scan"
+        :base-path="basePath"
+        :loaded-ids="loadedIds"
+        :connected="connected"
+        @add="emit('add-modules', $event)"
+      />
+
+      <!-- Módulos con tareas de Gizmo (chips + Trabajar). -->
       <GizmoTaskPicker
         v-if="fetchTasks"
         :fetch-tasks="fetchTasks"

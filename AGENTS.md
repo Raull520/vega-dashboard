@@ -247,11 +247,29 @@ Además del WebSocket, el bridge expone rutas HTTP por `fetch`.
 | POST   | `/api/scan`        | `{ basePath: "<dir>" }`   | `{ basePath, projects: [...] }`                                                  |
 | GET    | `/api/gizmo/tasks` | —                         | `{ ok, generatedAt, total, failedTesting, environments: [...] }` (ver detalle)   |
 | GET    | `/api/commands`    | —                         | `{ ok: true, commands: [ { name, description } ] }`                              |
+| GET    | `/api/models`      | —                         | `{ ok: true, models: [ { provider, model, id, variants } ] }`                     |
+| GET    | `/api/sessions`    | query `directory`         | `{ ok: true, sessions: [ { id, title, updated, created } ] }`                    |
+| GET    | `/api/session/messages` | query `directory`, `id` | `{ ok: true, messages: [ { role, text, ts, images? } ] }`                     |
+| DELETE | `/api/sessions`    | query `directory`, `id`   | `{ ok: true }`                                                                    |
 
 `GET /api/commands` lista los **slash-commands** disponibles (ver la sección
 *Slash-commands*). El `name` es el archivo de comando sin `.md` y la
 `description` sale del frontmatter del archivo. Nunca expone rutas, tokens ni
 URLs de tareas.
+
+`GET /api/sessions?directory=<ruta>` lista las **sesiones de opencode** de ese
+directorio (para "volver" a una conversación anterior). Envuelve
+`opencode session list --format json`, filtra por `directory` y devuelve solo
+`id`, `title` y fechas; nunca tokens ni contenido.
+
+`GET /api/session/messages?directory=<ruta>&id=<sesión>` devuelve los mensajes
+de esa sesión (`[{ role, text, ts, images? }]`) para **replayear** la
+conversación al volver a ella, **incluidas las imágenes adjuntas**: los `file`
+parts con `url` data URL se devuelven en `images`. Envuelve `opencode export
+<id>` y limpia el preámbulo que inyecta Vega (chat y arranque de consola).
+
+`DELETE /api/sessions?directory=<ruta>&id=<sesión>` borra una sesión de opencode
+(envuelve `opencode session delete <id>`).
 
 `GET /api/gizmo/tasks` devuelve el resumen de tareas pendientes de Acme. Cada
 entorno tiene la forma `{ name, ok, count, failedTesting, modules: [...] }`; cada
@@ -289,12 +307,12 @@ El resto del texto viaja como argumentos del comando (`$ARGUMENTS`). Si el mensa
 empieza con `/` pero el comando no existe, el bridge emite una línea `system`
 clara y **no lanza** ningún proceso.
 
-**Excepciones**: el chat de Gizmo (`__gizmo__`) **no** muestra la paleta (es
-conversación simple) y las sesiones de Gizmo de los módulos pasan por
-`gizmo:chat`, no por `processManager.runPrompt`. Por eso el enrutado `--command`
-aplica al camino `agent:prompt` (por ejemplo el Orquestador `__main__`); un
-`/comando` escrito en una cámara todavía se envía como chat a la sesión de Gizmo
-de ese módulo.
+La paleta está disponible en **todos** los objetivos, incluido el chat de Gizmo.
+Los comandos son orquestación: un `/comando` enviado desde el chat de Gizmo se
+ejecuta en el **Orquestador** (`__main__`) y el panel cambia a ese objetivo para
+mostrar la salida. En una cámara, un `/comando` va por el camino `agent:prompt`
+con el agente de ese módulo. El chat de Gizmo (`gizmo:chat`) sigue siendo
+conversación simple para el resto de los mensajes.
 
 ### Contrato de WebSocket
 
@@ -335,6 +353,9 @@ escribió el usuario): el bridge nunca lo emite.
 | `gizmo:chat`      | `{ targetId, cwd, name, message, start?, attachments? }` | Envía un mensaje de chat a Gizmo (continúa la sesión). Con el id de un módulo, le habla a la sesión de ESE módulo |
 | `gizmo:answer`    | `{ projectId, answer }`                   | Responde una pregunta y continúa la sesión |
 | `gizmo:stop`      | `{ projectId }`                           | Detiene el worker de Gizmo de un módulo    |
+| `gizmo:reset`     | `{ targetId }`                            | Empieza una conversación nueva (olvida la sesión de opencode) |
+| `gizmo:session`   | `{ targetId, cwd, name?, sessionId }`     | Retoma una sesión de opencode anterior (volver a una conversación) |
+| `gizmo:setModel`  | `{ targetId, model, variant }`            | Cambia la IA/variante de un objetivo (validado contra el catálogo) |
 
 `attachments` es un array de `{ name, mime, dataBase64 }` (máximo 3, ~8 MB cada
 uno; los más grandes se rechazan con un mensaje `error`). `agent` es opcional.
@@ -380,6 +401,32 @@ envía al frontend solo el resumen agregado. El **correo de quien creó cada tar
 sí se muestra en el panel Módulos del navegador, porque forma parte de ese
 resumen. Si a un entorno le falta configuración, ese entorno se reporta con
 `ok: false` y un `error`, y el otro entorno sigue funcionando.
+
+### Módulos sin tareas (abrir cámaras desde el html)
+
+El panel **Módulos** tiene un apartado *Módulos sin tareas* que escanea la ruta
+base (`C:\projects`) con `POST /api/scan` y lista los proyectos detectados.
+El usuario selecciona uno o varios y con *Abrir (N) cámaras* se cargan como
+módulos en la grilla (una cámara por módulo). No arranca workers de Gizmo ni
+busca tareas: la cámara habla con la sesión de Gizmo de ESE módulo cuando
+recibís un prompt.
+
+### Monitoreo de consumo y elección de IA (modelo/variante)
+
+Cada cámara (y el chat de Gizmo) puede usar una **IA distinta al mismo tiempo**.
+El selector de IA (modelo + variante) está en la cabecera de cada cámara y del
+chat principal (objetivo Gizmo): busca en el catálogo (`GET /api/models`, leído de
+`~/.gentle-ai/cache/model-variants.json`) y manda `gizmo:setModel`. El catálogo se
+filtra por provider (`VEGA_MODELS_PROVIDERS`, por defecto **`opencode-go`**) y el
+endpoint también devuelve `defaultModel` (la IA configurada en gentle-ai, que el
+selector preselecciona). El bridge valida contra el catálogo, persiste la
+elección por objetivo (`bridge/data/module-models.json`, **no versionado**) y la
+aplica al próximo turno con `--model`/`--variant`.
+
+El panel **Monitoreo de Consumo** (menú radial) muestra, por cámara activa, el
+modelo, la variante, los tokens usados y el costo. Sale del estado que ya difunde
+`gizmo:module` (`model`, `variant`, `usage`). El objetivo `__main__` (orquestador)
+no usa Gizmo, así que no aparece.
 
 ### Trabajar tareas (Gizmo en paralelo, elegido desde el chat)
 
@@ -497,8 +544,9 @@ se elige un **objetivo** (el selector sigue disponible):
   trabajar y le enseña el marcador `[[VEGA_WORK]]` para arrancar los workers. Su
   salida llega con `projectId: '__gizmo__'` (los textos con stream `gizmo`, el
   ciclo de vida con `system`). Como `__main__`, es virtual: no ocupa concurrencia
-  ni necesita `process:start`. Los adjuntos **todavía no están soportados** en
-  esta ruta de chat.
+  ni necesita `process:start`. Acepta **adjuntos (imágenes)**: el bridge los
+  escribe a temporales y los pasa al proceso con `--file`, y la conversación
+  muestra la miniatura del mensaje enviado.
 - **Un módulo** — corre en la carpeta del módulo con el agente
   `gentle-ai-worker` y su salida se ve en la consola de ese módulo.
 

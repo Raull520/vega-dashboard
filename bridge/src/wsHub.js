@@ -148,6 +148,42 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
         gizmoManager.stop(payload.projectId);
         break;
       }
+      // Empieza una conversación nueva: olvida la sesión de opencode del objetivo.
+      case 'gizmo:reset': {
+        if (!gizmoManager) {
+          safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
+          break;
+        }
+        const result = gizmoManager.reset(payload.targetId);
+        if (!result.ok) {
+          safeSend(socket, 'error', { message: result.error });
+        }
+        break;
+      }
+      // Retoma una sesión de opencode anterior por id (volver a una conversación).
+      case 'gizmo:session': {
+        if (!gizmoManager) {
+          safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
+          break;
+        }
+        const result = gizmoManager.setSession(payload.targetId, payload);
+        if (!result.ok) {
+          safeSend(socket, 'error', { message: result.error });
+        }
+        break;
+      }
+      // Cambia el modelo/variante de un objetivo (cámara o chat).
+      case 'gizmo:setModel': {
+        if (!gizmoManager) {
+          safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });
+          break;
+        }
+        const result = gizmoManager.setModel(payload.targetId, payload);
+        if (!result.ok) {
+          safeSend(socket, 'error', { message: result.error });
+        }
+        break;
+      }
       // Cambia el límite de concurrencia (0 = sin límite).
       case 'set:concurrency': {
         // ProcessManager emite 'concurrency' y el hub ya lo difunde.

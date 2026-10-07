@@ -259,19 +259,23 @@ export class ProcessManager extends EventEmitter {
     const resolvedAgent = this.#resolveAgent(projectId, agent);
 
     // Armamos los argumentos:
-    // run --agent <agente> --thinking --print-logs [--command <nombre>] [--continue] [--file <p>...] "<mensaje>"
+    // run --agent <agente> [--file <p>...] --thinking --print-logs [--command <nombre>] [--continue] "<mensaje>"
     // Con un slash-command agregamos `--command <nombre>` y usamos sus argumentos
     // como mensaje posicional (OpenCode toma ese mensaje como argumentos del
     // comando). Sin slash-command, el mensaje viaja como siempre.
-    const args = [...OPENCODE_RUN_ARGS, '--agent', resolvedAgent, ...RUN_FLAGS];
+    // IMPORTANTE (orden): `--file` es un array "greedy": va antes de los demás
+    // flags y NUNCA inmediatamente antes del mensaje posicional, o opencode lo
+    // interpreta como otra ruta y falla con "File not found: <mensaje>".
+    const args = [...OPENCODE_RUN_ARGS, '--agent', resolvedAgent];
+    for (const filePath of tempFiles) {
+      args.push('--file', filePath);
+    }
+    args.push(...RUN_FLAGS);
     if (slashCommand) {
       args.push('--command', slashCommand.command);
     }
     if (continued) {
       args.push('--continue');
-    }
-    for (const filePath of tempFiles) {
-      args.push('--file', filePath);
     }
     if (slashCommand) {
       // Un comando sin argumentos no lleva posicional: queda a cargo del propio

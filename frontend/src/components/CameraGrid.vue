@@ -41,10 +41,20 @@ const props = defineProps({
   gizmoModules: {
     type: Object,
     default: () => ({})
+  },
+  // Catálogo de modelos/variantes para el selector de IA de cada cámara.
+  models: {
+    type: Array,
+    default: () => []
+  },
+  // IA configurada en gentle-ai (fallback cuando la cámara no eligió modelo).
+  defaultModel: {
+    type: Object,
+    default: () => ({ model: '', variant: '' })
   }
 });
 
-const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove']);
+const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove', 'change-model']);
 
 // Columnas balanceadas según la cantidad de módulos: 1->1, 2->2, 3->2, 4->2,
 // 5->3, 6->3, 9->3. Así 4 módulos forman una cruz 2x2 equilibrada.
@@ -82,12 +92,15 @@ watch(
         :status="statuses[focusedModule.id] || 'idle'"
         :logs="logs[focusedModule.id] || []"
         :gizmo-modules="gizmoModules"
+        :models="models"
+        :default-model="defaultModel"
         @module-prompt="emit('module-prompt', $event)"
         @clear-logs="emit('clear-logs', $event)"
         @focus="emit('focus', $event)"
         @unfocus="emit('unfocus')"
         @answer="emit('answer', $event)"
         @remove="emit('remove', $event)"
+        @change-model="emit('change-model', $event)"
       />
     </div>
 
@@ -117,12 +130,15 @@ watch(
           :status="statuses[module.id] || 'idle'"
           :logs="logs[module.id] || []"
           :gizmo-modules="gizmoModules"
+          :models="models"
+          :default-model="defaultModel"
           @module-prompt="emit('module-prompt', $event)"
           @clear-logs="emit('clear-logs', $event)"
           @focus="emit('focus', $event)"
           @unfocus="emit('unfocus')"
           @answer="emit('answer', $event)"
           @remove="emit('remove', $event)"
+          @change-model="emit('change-model', $event)"
         />
       </div>
     </div>

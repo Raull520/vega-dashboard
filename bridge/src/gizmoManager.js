@@ -31,6 +31,7 @@ import { spawnCommand } from './spawnCommand.js';
 import { scanProjects, slugifyPath } from './scanner.js';
 import { fetchGizmoTasksDetailed } from './gizmo.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
+import { getModelChoice, setModelChoice } from './moduleModels.js';
 
 // Comando base de OpenCode. Se puede sobreescribir con la variable OPENCODE_BIN.
 const OPENCODE_BIN = process.env.OPENCODE_BIN || 'opencode';
@@ -199,6 +200,9 @@ function getGizmoModel() {
     agentCfg.variant,
     frontmatter.variant,
     ...configs.map((config) => config.variant),
+    // Si el agente Gizmo no fija variante, usamos la del agente por defecto
+    // (p. ej. el orquestador de gentle-ai), que es la IA configurada.
+    defaultAgentCfg.variant,
     model ? 'default' : ''
   );
 
@@ -339,7 +343,7 @@ export class GizmoManager extends EventEmitter {
         continue;
       }
 
-      const modelInfo = getGizmoModel();
+      const modelInfo = this.#resolveWorkerModel(projectId);
       const worker = {
         projectId,
         cwd,
@@ -415,7 +419,7 @@ export class GizmoManager extends EventEmitter {
 
     let worker = this.workers.get(targetId);
     if (!worker) {
-      const modelInfo = getGizmoModel();
+      const modelInfo = this.#resolveWorkerModel(targetId);
       worker = {
         projectId: targetId,
         cwd,
@@ -504,6 +508,105 @@ export class GizmoManager extends EventEmitter {
     return { ok: true };
   }
 
+  /**
+   * Empieza una conversación NUEVA para un objetivo: olvida la sesión de
+   * opencode (el próximo turno crea una sesión limpia) y limpia pregunta,
+   * resumen y error. Devuelve `{ ok: false }` si el objetivo no existe o está
+   * ocupado.
+   *
+   * @param {string} targetId
+   */
+  reset(targetId) {
+    const worker = this.workers.get(targetId);
+    if (!worker) {
+      // No hay nada que resetear todavía: el próximo turno nace limpio igual.
+      return { ok: true };
+    }
+    if (worker.status === GIZMO_STATE.WORKING || worker.status === GIZMO_STATE.QUEUED) {
+      return { ok: false, error: 'Gizmo is busy on this target' };
+    }
+    worker.sessionId = null;
+    worker.question = null;
+    worker.summary = null;
+    worker.error = null;
+    worker.status = 'idle';
+    this.emit('module', this.#modulePayload(worker));
+    return { ok: true };
+  }
+
+  /**
+   * Retoma una sesión de opencode ANTERIOR por id: el próximo turno la continúa
+   * con `--session <id>`. Sirve para "volver" a una conversación pasada. Si el
+   * worker de chat no existe todavía, lo crea (como `chat`).
+   *
+   * @param {string} targetId
+   * @param {{ cwd?: string, name?: string, sessionId?: string }} [options]
+   */
+  setSession(targetId, { cwd, name, sessionId } = {}) {
+    if (!targetId || !cwd) {
+      return { ok: false, error: 'targetId and cwd are required' };
+    }
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+      return { ok: false, error: 'sessionId is required' };
+    }
+
+    let worker = this.workers.get(targetId);
+    if (!worker) {
+      const modelInfo = this.#resolveWorkerModel(targetId);
+      worker = {
+        projectId: targetId,
+        cwd,
+        name: name || targetId,
+        kind: 'chat',
+        status: 'idle',
+        sessionId: null,
+        question: null,
+        summary: null,
+        error: null,
+        tokens: 0,
+        cost: 0,
+        model: modelInfo.model,
+        variant: modelInfo.variant,
+        run: null
+      };
+      this.workers.set(targetId, worker);
+    } else {
+      worker.cwd = cwd;
+      worker.name = name || worker.name;
+    }
+
+    if (worker.status === GIZMO_STATE.WORKING || worker.status === GIZMO_STATE.QUEUED) {
+      return { ok: false, error: 'Gizmo is busy on this target' };
+    }
+
+    worker.sessionId = sessionId.trim();
+    worker.question = null;
+    worker.summary = null;
+    worker.error = null;
+    worker.status = 'idle';
+    this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId }));
+    return { ok: true };
+  }
+
+  /**
+   * Cambia el modelo/variante de un objetivo (cámara o chat). Persiste la
+   * elección y, si el worker existe, la aplica desde el próximo turno. El modelo
+   * se valida contra el catálogo; un `model` vacío vuelve al default del agente.
+   */
+  setModel(targetId, { model, variant } = {}) {
+    const saved = setModelChoice(targetId, { model, variant });
+    if (!saved.ok) {
+      return saved;
+    }
+    const worker = this.workers.get(targetId);
+    if (worker) {
+      worker.model = saved.choice.model || undefined;
+      worker.variant = saved.choice.variant || undefined;
+      this.emit('module', this.#modulePayload(worker));
+    }
+    return { ok: true, choice: saved.choice };
+  }
+
   /** Detiene todos los workers (se usa al apagar el bridge). */
   stopAll() {
     for (const projectId of [...this.workers.keys()]) {
@@ -531,6 +634,11 @@ export class GizmoManager extends EventEmitter {
       variant: worker.variant || undefined,
       usage: this.#usageOf(worker)
     };
+  }
+
+  /** Modelo/variante por defecto (el configurado en gentle-ai para el agente). */
+  getDefaultModel() {
+    return getGizmoModel();
   }
 
   /**
@@ -750,6 +858,18 @@ export class GizmoManager extends EventEmitter {
    * @param {string|null} sessionId Sesión a continuar (null = nueva).
    * @param {string[]} [files] Rutas temporales de adjuntos (se borran al salir).
    */
+  /**
+   * Modelo/variante con el que nace un worker: la elección guardada para ese
+   * objetivo si existe, si no el default del agente Gizmo.
+   */
+  #resolveWorkerModel(targetId) {
+    const saved = getModelChoice(targetId);
+    if (saved && saved.model) {
+      return { model: saved.model, variant: saved.variant || '' };
+    }
+    return getGizmoModel();
+  }
+
   #launch(worker, message, sessionId, files = []) {
     // Estado por turno: texto acumulado y buffer de la línea parcial.
     const run = {
@@ -766,16 +886,25 @@ export class GizmoManager extends EventEmitter {
     worker.error = null;
     this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId || undefined }));
 
-    // Armamos los argumentos:
-    // run --agent gizmo --format json [--session <id>] [--file <p>...] "<mensaje>"
-    const args = ['run', '--agent', 'gizmo', '--format', 'json'];
-    if (sessionId) {
-      args.push('--session', sessionId);
+    // Armamos los argumentos. IMPORTANTE (orden): `--file` es un array "greedy"
+    // en el parser de opencode: consume lo que sigue hasta el próximo flag. Por
+    // eso los `--file` van ANTES de `--session`/`--format` y el mensaje queda al
+    // final, detrás de un flag.
+    // run --agent gizmo [--model <m>] [--variant <v>] [--file <p>...] [--session <id>] --format json "<mensaje>"
+    const args = ['run', '--agent', 'gizmo'];
+    if (worker.model) {
+      args.push('--model', worker.model);
+    }
+    if (worker.variant) {
+      args.push('--variant', worker.variant);
     }
     for (const filePath of files) {
       args.push('--file', filePath);
     }
-    args.push(message);
+    if (sessionId) {
+      args.push('--session', sessionId);
+    }
+    args.push('--format', 'json', message);
 
     let child;
     try {

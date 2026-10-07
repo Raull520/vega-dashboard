@@ -33,3 +33,6 @@ desktop.ini
 
 # Skill registry local index
 .atl/
+
+# Elección local de modelo/variante por módulo (no se versiona)
+bridge/data/

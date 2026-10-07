@@ -266,6 +266,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <!-- Todo el menú radial (panel + satélites + botón) se teletransporta al body
+       para que sus z-index compitan en el mismo nivel que los popovers
+       (p. ej. el selector de IA) y queden SIEMPRE por encima. -->
+  <Teleport to="body">
   <!-- Panel flotante del satélite activo (sólo cuando el menú está abierto y
        hay un panel elegido). Crece hacia adentro de la ventana para no tapar el
        botón ni el abanico de satélites. -->
@@ -302,7 +306,7 @@ onBeforeUnmount(() => {
     v-for="sat in (open ? satellites : [])"
     :key="sat.id"
     type="button"
-    class="fixed z-50 flex items-center justify-center rounded-full border transition"
+    class="fixed z-[100] flex items-center justify-center rounded-full border transition"
     :class="
       activePanel === sat.id
         ? 'border-navy bg-navy text-white ring-2 ring-steel'
@@ -326,7 +330,7 @@ onBeforeUnmount(() => {
        de conexión y sin error: eso vive sólo dentro del panel Módulos. -->
   <button
     type="button"
-    class="fixed z-50 flex h-16 w-16 touch-none select-none items-center justify-center rounded-full border border-sky/70 bg-white shadow-lg transition hover:bg-ice active:scale-[0.97]"
+    class="fixed z-[100] flex h-16 w-16 touch-none select-none items-center justify-center rounded-full border border-sky/70 bg-white shadow-lg transition hover:bg-ice active:scale-[0.97]"
     :style="{ left: `${pos.x}px`, top: `${pos.y}px` }"
     :title="open ? 'Cerrar el menú' : 'Abrir el menú'"
     :aria-label="open ? 'Cerrar el menú' : 'Abrir el menú'"
@@ -338,4 +342,5 @@ onBeforeUnmount(() => {
   >
     <img src="/gizmo.png" alt="Gizmo" class="h-11 w-11 object-contain" draggable="false" />
   </button>
+  </Teleport>
 </template>

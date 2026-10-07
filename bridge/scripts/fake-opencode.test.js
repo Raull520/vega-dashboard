@@ -6,7 +6,7 @@
  *
  * Cubre dos caminos:
  *  1. (raw argv) `ProcessManager` arma exactamente los argumentos esperados:
- *     `run --agent <agente> --thinking --print-logs [--continue] --file <tmp> "<msg>"`.
+ *     `run --agent <agente> [--file <tmp>...] --thinking --print-logs [--continue] "<msg>"`.
  *     Inyectamos un `spawnFn` falso que solo registra los argumentos.
  *  2. (quoting) `spawnCommand` entrega intactos los argumentos al proceso hijo
  *     (incluidas rutas con espacios y mensajes con comillas). Usamos un
@@ -129,10 +129,7 @@ await step('proyecto: args base con --agent gentle-ai-worker y --file <tmp>', as
   const call = A.calls[0];
   assert.equal(call.command, 'opencode');
   assert.equal(call.cwd, PROJECT_CWD);
-  assert.deepEqual(
-    call.args.slice(0, 5),
-    ['run', '--agent', 'gentle-ai-worker', '--thinking', '--print-logs']
-  );
+  assert.deepEqual(call.args.slice(0, 3), ['run', '--agent', 'gentle-ai-worker']);
 
   const fileIdx = call.args.indexOf('--file');
   assert.ok(fileIdx > 0, 'debe aparecer --file');
@@ -141,6 +138,14 @@ await step('proyecto: args base con --agent gentle-ai-worker y --file <tmp>', as
   assert.ok(
     path.resolve(tmpFile).startsWith(path.resolve(os.tmpdir(), 'vega-dashboard')),
     'el adjunto debe vivir en os.tmpdir()/vega-dashboard'
+  );
+  // El mensaje va al final, detrás de un flag: `--file` es un array "greedy" y
+  // si el mensaje lo sigue directo, opencode lo toma como otra ruta.
+  assert.ok(call.args.includes('--thinking'), 'debe incluir --thinking');
+  assert.ok(call.args.includes('--print-logs'), 'debe incluir --print-logs');
+  assert.ok(
+    call.args.indexOf('--thinking') > fileIdx,
+    '--thinking debe ir DESPUÉS de --file para terminar el array greedy'
   );
   assert.equal(call.args.at(-1), 'hola mundo "con comillas"');
 

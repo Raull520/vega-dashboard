@@ -116,13 +116,48 @@ export function useBridge() {
   }
 
   /**
+   * Normaliza los adjuntos de un mensaje del usuario a `{ name, src }`, con
+   * `src` como data-URL autocontenida. Así la miniatura del eco no depende del
+   * blob temporal que el compositor libera al enviar. Ignora adjuntos sin datos.
+   */
+  function normalizeUserAttachments(attachments) {
+    if (!Array.isArray(attachments)) {
+      return [];
+    }
+    return attachments
+      .map((attachment) => {
+        const raw = typeof attachment?.dataBase64 === 'string' ? attachment.dataBase64.trim() : '';
+        if (!raw) {
+          return null;
+        }
+        const src = raw.startsWith('data:')
+          ? raw
+          : `data:${attachment.mime || 'application/octet-stream'};base64,${raw}`;
+        return { name: attachment.name || 'adjunto', src };
+      })
+      .filter(Boolean);
+  }
+
+  /**
    * Agrega el eco local de un mensaje que escribió el usuario en el chat. Usa
    * el mismo bucket de logs del objetivo (`projectId`) y respeta el máximo de
    * líneas. El stream `user` es una convención del frontend: el bridge nunca lo
-   * emite.
+   * emite. Si el mensaje trae imágenes, guarda sus miniaturas para mostrarlas.
    */
-  function appendUserMessage(projectId, line) {
-    appendLog({ projectId, stream: 'user', line, ts: Date.now() });
+  function appendUserMessage(projectId, line, attachments = []) {
+    if (!projectId) {
+      return;
+    }
+    const bucket = ensureLogBucket(projectId);
+    const entry = { stream: 'user', line, ts: Date.now() };
+    const images = normalizeUserAttachments(attachments);
+    if (images.length > 0) {
+      entry.attachments = images;
+    }
+    bucket.push(entry);
+    if (bucket.length > MAX_LOG_LINES) {
+      bucket.splice(0, bucket.length - MAX_LOG_LINES);
+    }
   }
 
   /**
@@ -286,6 +321,97 @@ export function useBridge() {
     }
   }
 
+  /**
+   * Lista las sesiones de opencode de un directorio (para "volver" a una
+   * conversación anterior). No lanza: devuelve `{ ok, sessions }` o
+   * `{ ok: false, error }`.
+   */
+  async function fetchSessions(directory) {
+    try {
+      const response = await fetch(
+        `${httpBase}/api/sessions?directory=${encodeURIComponent(directory)}`
+      );
+      return await response.json();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  /**
+   * Catálogo de modelos y variantes disponibles (GET /api/models). No lanza.
+   */
+  async function fetchModels() {
+    try {
+      const response = await fetch(`${httpBase}/api/models`);
+      return await response.json();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  /**
+   * Pide los mensajes de una sesión de opencode (para replayear la conversación
+   * al volver a ella). No lanza.
+   */
+  async function fetchSessionMessages(directory, sessionId) {
+    try {
+      const response = await fetch(
+        `${httpBase}/api/session/messages?directory=${encodeURIComponent(directory)}&id=${encodeURIComponent(sessionId)}`
+      );
+      return await response.json();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  /**
+   * "Vuelve" a una sesión anterior: trae sus mensajes, reemplaza la conversación
+   * del objetivo con ellos y le dice al bridge que continúe esa sesión.
+   */
+  async function loadGizmoSession({ targetId, cwd, name, sessionId } = {}) {
+    if (!targetId || !sessionId) {
+      return { ok: false, error: 'targetId and sessionId are required' };
+    }
+    const res = await fetchSessionMessages(cwd, sessionId);
+    if (!res?.ok) {
+      return { ok: false, error: res?.error || 'No se pudo cargar la sesión' };
+    }
+    // Reemplazamos la conversación del objetivo con los mensajes de la sesión.
+    // Las imágenes adjuntas se restauran como miniaturas (con su orden).
+    logs[targetId] = (Array.isArray(res.messages) ? res.messages : []).map((message) => {
+      const entry = {
+        stream: message.role === 'user' ? 'user' : 'gizmo',
+        line: message.text || '',
+        ts: message.ts || Date.now()
+      };
+      if (Array.isArray(message.images) && message.images.length > 0) {
+        entry.attachments = message.images.map((image, index) => ({
+          name: `imagen ${index + 1}`,
+          src: image.src
+        }));
+      }
+      return entry;
+    });
+    send('gizmo:session', { targetId, cwd, name, sessionId });
+    return { ok: true };
+  }
+
+  /**
+   * Borra una sesión de opencode de un directorio (para limpiar sesiones viejas).
+   * No lanza.
+   */
+  async function deleteSession(directory, sessionId) {
+    try {
+      const response = await fetch(
+        `${httpBase}/api/sessions?directory=${encodeURIComponent(directory)}&id=${encodeURIComponent(sessionId)}`,
+        { method: 'DELETE' }
+      );
+      return await response.json();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
   /** Activa una cámara (reserva un lugar de concurrencia). No lanza procesos. */
   function start(project) {
     if (!project) {
@@ -378,6 +504,36 @@ export function useBridge() {
     return send('gizmo:stop', { projectId });
   }
 
+  /**
+   * Cambia el modelo/variante de un objetivo (cámara o chat de Gizmo). El bridge
+   * lo valida contra el catálogo y lo persiste; aplica desde el próximo turno.
+   */
+  function setModuleModel({ targetId, model, variant } = {}) {
+    if (!targetId) {
+      return false;
+    }
+    return send('gizmo:setModel', { targetId, model, variant });
+  }
+
+  /**
+   * Empieza una conversación NUEVA para un objetivo de Gizmo: el bridge olvida
+   * la sesión de opencode y el próximo turno nace limpio.
+   */
+  function resetGizmoChat(targetId) {
+    return send('gizmo:reset', { targetId });
+  }
+
+  /**
+   * Retoma una sesión de opencode ANTERIOR por id (volver a una conversación).
+   * El próximo turno de ese objetivo la continúa con `--session <id>`.
+   */
+  function setGizmoSession({ targetId, cwd, name, sessionId } = {}) {
+    if (!targetId || !sessionId) {
+      return false;
+    }
+    return send('gizmo:session', { targetId, cwd, name, sessionId });
+  }
+
   /** Cierra la conexión y cancela reconexiones (al desmontar la app). */
   function disconnect() {
     disposed = true;
@@ -412,6 +568,11 @@ export function useBridge() {
     scan,
     fetchGizmoTasks,
     fetchCommands,
+    fetchSessions,
+    fetchSessionMessages,
+    fetchModels,
+    loadGizmoSession,
+    deleteSession,
     start,
     stop,
     promptAgent,
@@ -424,6 +585,9 @@ export function useBridge() {
     appendSystemMessage,
     answerGizmo,
     stopGizmo,
+    setModuleModel,
+    resetGizmoChat,
+    setGizmoSession,
     MAX_LOG_LINES,
     disconnect
   };

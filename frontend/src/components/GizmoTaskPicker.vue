@@ -78,6 +78,22 @@ const environments = computed(() => {
 // ¿Hay algún entorno con módulos para mostrar?
 const hasEnvironments = computed(() => environments.value.length > 0);
 
+// Entornos que fallaron al consultar (config incompleta, HTTP, red). Los
+// exponemos para que un problema de configuración no se confunda con "no hay
+// tareas pendientes": antes se filtraban y el error quedaba oculto.
+const failedEnvironments = computed(() => {
+  const list = Array.isArray(data.value?.environments) ? data.value.environments : [];
+  return list
+    .filter((env) => env && env.ok === false)
+    .map((env) => ({
+      name: env.name || 'Entorno',
+      error: env.error || 'Error desconocido'
+    }));
+});
+
+// ¿Falló algún entorno? (config incompleta, HTTP o red)
+const hasFailures = computed(() => failedEnvironments.value.length > 0);
+
 // Cantidad de módulos elegidos (por nombre, sin duplicar entre entornos) y si
 // se puede pedir trabajo.
 const selectedCount = computed(() => selected.value.size);
@@ -179,15 +195,28 @@ onMounted(refresh);
       <span>{{ error }}</span>
     </p>
 
-    <!-- Estado: sin módulos con tareas. -->
-    <p v-else-if="!hasEnvironments" class="mt-1.5 text-[11px] text-sky">
-      No hay módulos con tareas pendientes.
-    </p>
-
     <template v-else>
+      <!-- Entornos que fallaron: mostramos el error REAL (config incompleta,
+           HTTP, red) en vez de ocultarlo como "no hay tareas pendientes". -->
+      <div v-if="hasFailures" class="mt-1.5 space-y-1">
+        <p
+          v-for="env in failedEnvironments"
+          :key="env.name"
+          class="flex items-start gap-1.5 text-[11px] text-red-700"
+        >
+          <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
+          <span><span class="font-semibold">{{ env.name }}:</span> {{ env.error }}</span>
+        </p>
+      </div>
+
+      <!-- Estado: sin módulos con tareas (solo si no hubo fallos). -->
+      <p v-if="!hasEnvironments && !hasFailures" class="mt-1.5 text-[11px] text-sky">
+        No hay módulos con tareas pendientes.
+      </p>
+
       <!-- Una sección por entorno (DEMO | APP). En pantallas anchas van en dos
            columnas; si no, se apilan. El panel padre scrollea si hay mucho. -->
-      <div class="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
+      <div v-if="hasEnvironments" class="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
         <section
           v-for="env in environments"
           :key="env.name"
@@ -284,8 +313,9 @@ onMounted(refresh);
         </section>
       </div>
 
-      <!-- Acción: trabajar en los módulos elegidos. -->
+      <!-- Acción: trabajar en los módulos elegidos (solo con entornos OK). -->
       <button
+        v-if="hasEnvironments"
         type="button"
         class="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md border border-navy bg-navy px-2.5 py-1 text-[11px] font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
         :disabled="!canWork"

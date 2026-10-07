@@ -23,6 +23,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import ChatConversation from './ChatConversation.vue';
 import CommandInput from './CommandInput.vue';
+import ModelPicker from './ModelPicker.vue';
 
 const props = defineProps({
   module: {
@@ -50,10 +51,20 @@ const props = defineProps({
   gizmoModules: {
     type: Object,
     default: () => ({})
+  },
+  // Catálogo de modelos/variantes para el selector de IA de esta consola.
+  models: {
+    type: Array,
+    default: () => []
+  },
+  // IA configurada en gentle-ai (fallback si esta cámara no eligió modelo).
+  defaultModel: {
+    type: Object,
+    default: () => ({ model: '', variant: '' })
   }
 });
 
-const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove']);
+const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove', 'change-model']);
 
 // Estado del worker de Gizmo de ESTE módulo y si está ocupado.
 const gizmoState = computed(() => props.gizmoModules[props.module.id]?.state);
@@ -112,18 +123,15 @@ onBeforeUnmount(stopElapsed);
 // números; el resto de las palabras sobran.
 const usage = computed(() => props.gizmoModules[props.module.id]?.usage || null);
 
-// Modelo y variante del agente Gizmo que usa esta consola. El bridge los
-// resuelve del config de opencode y los adjunta a `gizmo:module`; si todavía no
-// los conocemos, la etiqueta se oculta sin romper la cabecera.
-const modelInfo = computed(() => {
-  const entry = props.gizmoModules[props.module.id];
-  const model = entry?.model || props.module.model || '';
-  const variant = entry?.variant || props.module.variant || '';
-  if (!model) {
-    return '';
-  }
-  return variant ? `${model} · ${variant}` : model;
-});
+// Modelo y variante actuales del worker de este módulo (los adjunta el bridge a
+// `gizmo:module`). Si todavía no hay worker, caemos a la IA configurada en
+// gentle-ai, así el selector arranca con esa IA seleccionada.
+const currentModel = computed(
+  () => props.gizmoModules[props.module.id]?.model || props.defaultModel?.model || ''
+);
+const currentVariant = computed(
+  () => props.gizmoModules[props.module.id]?.variant || props.defaultModel?.variant || ''
+);
 
 /**
  * Abre el proyecto del módulo en una pestaña nueva, asumiendo que nginx lo
@@ -146,6 +154,11 @@ function handleSend({ message, attachments }) {
 function handleAnswer(answer) {
   emit('answer', { projectId: props.module.id, answer });
 }
+
+// Cambia la IA/variante de esta cámara hacia el padre (que habla con el bridge).
+function handleModelChange({ model, variant }) {
+  emit('change-model', { targetId: props.module.id, model, variant });
+}
 </script>
 
 <template>
@@ -159,10 +172,14 @@ function handleAnswer(answer) {
         <i class="fa-solid fa-video text-sm text-steel" aria-hidden="true"></i>
         <div class="flex min-w-0 flex-col">
           <h3 class="truncate text-sm font-semibold text-night" :title="module.path">{{ module.name }}</h3>
-          <!-- Modelo + variante del agente que atiende esta consola. -->
-          <span v-if="modelInfo" class="console-font truncate text-[10px] text-mid" :title="modelInfo">
-            {{ modelInfo }}
-          </span>
+          <!-- Selector de IA + variante de esta consola. -->
+          <ModelPicker
+            :models="models"
+            :model="currentModel"
+            :variant="currentVariant"
+            :disabled="moduleBusy"
+            @change="handleModelChange"
+          />
         </div>
       </div>
       <div class="flex min-w-0 shrink-0 items-center gap-2">

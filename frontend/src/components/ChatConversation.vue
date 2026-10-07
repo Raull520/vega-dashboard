@@ -84,11 +84,17 @@ const groups = computed(() => {
       continue;
     }
     const line = stripAnsi(message.line);
+    const incoming = Array.isArray(message.attachments) ? message.attachments : [];
     const last = result[result.length - 1];
-    if (last && last.stream === stream) {
+    // Los mensajes del usuario NO se funden entre sí: cada envío es una burbuja
+    // propia (estilo WhatsApp). El resto de streams sí se agrupa por bloque.
+    if (last && last.stream === stream && stream !== 'user') {
       last.lines.push(line);
+      if (incoming.length > 0) {
+        last.attachments = [...(last.attachments || []), ...incoming];
+      }
     } else {
-      result.push({ stream, lines: [line], ts: message.ts });
+      result.push({ stream, lines: [line], ts: message.ts, attachments: [...incoming] });
     }
   }
   return result.map((group) =>
@@ -155,7 +161,27 @@ watch(
       <!-- Mensaje del usuario: burbuja a la derecha. -->
       <div v-if="group.stream === 'user'" class="mb-2 flex justify-end">
         <div class="max-w-[75%] rounded-2xl rounded-br-sm bg-navy px-3 py-1.5 text-white shadow-sm">
+          <!-- Miniaturas numeradas: el número indica el orden en que viajan a
+               Gizmo (1, 2, 3…), así el usuario sabe cómo se procesan. -->
+          <div v-if="group.attachments?.length" class="mb-1 flex flex-wrap justify-end gap-1.5">
+            <div
+              v-for="(attachment, attachmentIndex) in group.attachments"
+              :key="attachmentIndex"
+              class="relative"
+            >
+              <img
+                :src="attachment.src"
+                :alt="attachment.name"
+                :title="`${attachmentIndex + 1}. ${attachment.name}`"
+                class="max-h-40 max-w-[200px] rounded-lg border border-white/20 object-contain"
+              />
+              <span
+                class="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-night/80 text-[10px] font-semibold text-white ring-1 ring-white/40"
+              >{{ attachmentIndex + 1 }}</span>
+            </div>
+          </div>
           <div
+            v-if="group.lines.join('\n').trim()"
             class="console-font break-words text-xs leading-relaxed [&_code]:bg-white/15 [&_code]:text-white [&_strong]:text-white"
             v-html="formatMessageHtml(group.lines.join('\n'))"
           ></div>

@@ -18,14 +18,15 @@
  *  - Shift+Enter: inserta un salto de línea.
  *  - Tab: cambia de objetivo.
  *
- * Con objetivos que NO son Gizmo (`__main__` o un módulo) el compositor ofrece
- * el autocompletado de slash-commands; el chat de Gizmo queda como conversación
- * simple, sin paleta.
+ * El compositor ofrece el autocompletado de slash-commands en TODOS los
+ * objetivos. Los comandos son orquestación: si se piden desde el chat de Gizmo
+ * se ejecutan en el Orquestador (el padre cambia de objetivo para ver la salida).
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import ConsoleDrawer from './ConsoleDrawer.vue';
 import ChatConversation from './ChatConversation.vue';
 import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
+import ModelPicker from './ModelPicker.vue';
 import { extractNumberedOptions } from '../utils/messageFormat.js';
 
 // Objetivo virtual del orquestador gentle-ai (debe coincidir con el bridge).
@@ -73,6 +74,27 @@ const props = defineProps({
   gizmoModules: {
     type: Object,
     default: () => ({})
+  },
+  // Función que lista las sesiones de opencode de un directorio (selector de
+  // "sesiones anteriores").
+  fetchSessions: {
+    type: Function,
+    default: null
+  },
+  // Función que borra una sesión de opencode.
+  deleteSession: {
+    type: Function,
+    default: null
+  },
+  // Catálogo de modelos/variantes para el selector de IA del chat de Gizmo.
+  models: {
+    type: Array,
+    default: () => []
+  },
+  // IA configurada en gentle-ai (fallback si el chat no eligió modelo).
+  defaultModel: {
+    type: Object,
+    default: () => ({ model: '', variant: '' })
   }
 });
 
@@ -81,7 +103,10 @@ const emit = defineEmits([
   'clear-logs',
   'update:target',
   'answer',
-  'stop'
+  'stop',
+  'new-conversation',
+  'select-session',
+  'change-model'
 ]);
 
 // Texto del campo multilínea.
@@ -123,7 +148,7 @@ const isMainTarget = computed(() => target.value === MAIN_TARGET);
 const isGizmoTarget = computed(() => target.value === GIZMO_TARGET);
 
 // Autocompletado de slash-commands (compartido con las consolas de módulos).
-// El chat de Gizmo queda EXCLUIDO: ahí el compositor es conversación simple.
+// Habilitado en TODOS los objetivos: los comandos son orquestación.
 const {
   open: paletteOpen,
   items: paletteItems,
@@ -133,20 +158,102 @@ const {
   close: closePalette,
   insert: insertCommand,
   handleKeydown: handlePaletteKeydown
-} = useCommandPalette(text, { enabled: () => !isGizmoTarget.value });
+} = useCommandPalette(text, { enabled: () => true });
 
 onMounted(loadPaletteCommands);
 
-// Al cambiar a Gizmo, cerramos cualquier paleta que haya quedado abierta.
-watch(target, () => {
-  if (isGizmoTarget.value) {
-    closePalette();
+// Al cambiar de objetivo, cerramos cualquier paleta que haya quedado abierta.
+watch(target, closePalette);
+
+// --- Sesiones del chat de Gizmo: nueva conversación y volver a una anterior ---
+// Sesiones de opencode del directorio actual, cargadas on-demand.
+const sessions = ref([]);
+const sessionsOpen = ref(false);
+const sessionsLoading = ref(false);
+const sessionsError = ref('');
+
+/** Formatea la fecha de actualización de una sesión como DD/MM HH:MM. */
+function formatSessionDate(ts) {
+  if (!ts) {
+    return '';
   }
-});
+  return new Date(ts).toLocaleString([], {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+/** Abre/cierra el selector y, al abrir, lista las sesiones del directorio. */
+async function toggleSessions() {
+  sessionsOpen.value = !sessionsOpen.value;
+  if (!sessionsOpen.value || !props.fetchSessions) {
+    return;
+  }
+  sessionsLoading.value = true;
+  sessionsError.value = '';
+  try {
+    const res = await props.fetchSessions(props.workspaceRoot);
+    sessions.value = res?.ok && Array.isArray(res.sessions) ? res.sessions : [];
+    if (!res?.ok) {
+      sessionsError.value = res?.error || 'No se pudieron listar las sesiones.';
+    }
+  } catch (err) {
+    sessions.value = [];
+    sessionsError.value = err?.message || 'No se pudieron listar las sesiones.';
+  } finally {
+    sessionsLoading.value = false;
+  }
+}
+
+/** Retoma la sesión elegida (el padre setea la sesión y limpia la vista). */
+function pickSession(sessionId) {
+  sessionsOpen.value = false;
+  emit('select-session', { targetId: GIZMO_TARGET, sessionId });
+}
+
+/** Pide una conversación nueva (el padre resetea la sesión y limpia la vista). */
+function newConversation() {
+  sessionsOpen.value = false;
+  emit('new-conversation', GIZMO_TARGET);
+}
+
+/** Borra una sesión vieja (con confirmación) y la saca de la lista. */
+async function removeSession(session) {
+  if (!props.deleteSession) {
+    return;
+  }
+  const confirmed = window.confirm(`¿Borrar la sesión "${session.title}"? Esta acción no se puede deshacer.`);
+  if (!confirmed) {
+    return;
+  }
+  sessionsError.value = '';
+  const res = await props.deleteSession(props.workspaceRoot, session.id);
+  if (res?.ok) {
+    sessions.value = sessions.value.filter((item) => item.id !== session.id);
+  } else {
+    sessionsError.value = res?.error || 'No se pudo borrar la sesión.';
+  }
+}
 
 // Estado del worker de chat de Gizmo y si está ocupado (un turno puede tardar).
 const gizmoState = computed(() => props.gizmoModules?.[GIZMO_TARGET]?.state);
 const gizmoBusy = computed(() => gizmoState.value === 'working' || gizmoState.value === 'queued');
+
+// Modelo y variante actuales del chat de Gizmo (para el selector de IA). Si no
+// hay worker, caemos a la IA configurada en gentle-ai.
+const gizmoModel = computed(
+  () => props.gizmoModules?.[GIZMO_TARGET]?.model || props.defaultModel?.model || ''
+);
+const gizmoVariant = computed(
+  () => props.gizmoModules?.[GIZMO_TARGET]?.variant || props.defaultModel?.variant || ''
+);
+
+/** Cambia la IA/variante del chat de Gizmo hacia el padre (que habla al bridge). */
+function handleModelChange({ model, variant }) {
+  emit('change-model', { targetId: GIZMO_TARGET, model, variant });
+}
 
 // Pregunta pendiente del chat de Gizmo (si quedó esperando una decisión).
 const gizmoQuestion = computed(() => props.gizmoModules?.[GIZMO_TARGET]?.question || '');
@@ -528,6 +635,81 @@ function passToAnother(projectId) {
         <span class="console-font truncate text-[10px] text-sky" :title="workspaceRoot">
           {{ workspaceRoot }}
         </span>
+        <!-- Selector de IA + variante del chat de Gizmo. -->
+        <ModelPicker
+          v-if="isGizmoTarget"
+          :models="models"
+          :model="gizmoModel"
+          :variant="gizmoVariant"
+          :disabled="gizmoBusy"
+          @change="handleModelChange"
+        />
+        <!-- Controles de sesión del chat de Gizmo. -->
+        <template v-if="isGizmoTarget">
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded border border-steel/70 bg-white px-2 py-0.5 text-[10px] font-semibold text-navy transition hover:bg-ice disabled:opacity-40"
+            title="Empezar una conversación nueva (sesión limpia)"
+            aria-label="Nueva conversación"
+            :disabled="!connected || gizmoBusy"
+            @click="newConversation"
+          >
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            Nueva
+          </button>
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded border border-steel/70 bg-white px-2 py-0.5 text-[10px] font-semibold text-navy transition hover:bg-ice disabled:opacity-40"
+            :class="sessionsOpen ? 'ring-1 ring-steel' : ''"
+            title="Volver a una sesión anterior de este directorio"
+            aria-label="Sesiones anteriores"
+            :disabled="!connected || gizmoBusy || !fetchSessions"
+            @click="toggleSessions"
+          >
+            <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+            Sesiones
+          </button>
+        </template>
+      </div>
+
+      <!-- Selector de sesiones anteriores del directorio actual. -->
+      <div
+        v-if="isGizmoTarget && sessionsOpen"
+        class="mt-2 rounded-lg border border-sky/60 bg-white p-1.5 shadow-sm"
+      >
+        <p v-if="sessionsLoading" class="flex items-center gap-1.5 px-1 py-0.5 text-[11px] text-sky">
+          <i class="fa-solid fa-spinner vega-pulse" aria-hidden="true"></i>
+          Buscando sesiones…
+        </p>
+        <p v-else-if="sessionsError" class="px-1 py-0.5 text-[11px] text-red-700">{{ sessionsError }}</p>
+        <p v-else-if="sessions.length === 0" class="px-1 py-0.5 text-[11px] text-sky">
+          No hay sesiones anteriores en este directorio.
+        </p>
+        <ul v-else class="max-h-48 space-y-0.5 overflow-y-auto">
+          <li v-for="session in sessions" :key="session.id" class="flex items-stretch gap-1">
+            <button
+              type="button"
+              class="min-w-0 flex-1 rounded px-1.5 py-1 text-left transition hover:bg-ice"
+              :title="session.id"
+              @click="pickSession(session.id)"
+            >
+              <span class="block truncate text-[11px] font-medium text-night">{{ session.title }}</span>
+              <span class="console-font block truncate text-[10px] text-sky">
+                {{ formatSessionDate(session.updated) }} · {{ session.id }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="shrink-0 rounded px-1.5 text-steel transition hover:bg-red-100 hover:text-red-700 disabled:opacity-40"
+              title="Borrar esta sesión"
+              aria-label="Borrar esta sesión"
+              :disabled="!deleteSession"
+              @click="removeSession(session)"
+            >
+              <i class="fa-solid fa-trash-can text-[11px]" aria-hidden="true"></i>
+            </button>
+          </li>
+        </ul>
       </div>
     </div>
 

@@ -15,13 +15,14 @@
  * su consola y su barra de comando. No hay vista previa con iframe ni
  * activación manual: la activación es automática.
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useBridge } from './composables/useBridge.js';
 import ModulePicker from './components/ModulePicker.vue';
 import CameraGrid from './components/CameraGrid.vue';
 import MainConsole from './components/MainConsole.vue';
 import RadialMenu from './components/RadialMenu.vue';
 import ModulesPanel from './components/ModulesPanel.vue';
+import ConsumptionPanel from './components/ConsumptionPanel.vue';
 import PanelPlaceholder from './components/PanelPlaceholder.vue';
 
 // Claves de localStorage PROPIAS de Vega para la lista de módulos cargados, el
@@ -53,6 +54,9 @@ const {
   gizmoModules,
   gizmoTargets,
   fetchGizmoTasks,
+  fetchSessions,
+  fetchModels,
+  scan,
   sendPrompt,
   sendGizmoChat,
   clearLogs,
@@ -60,6 +64,10 @@ const {
   appendSystemMessage,
   answerGizmo,
   stopGizmo,
+  resetGizmoChat,
+  loadGizmoSession,
+  deleteSession,
+  setModuleModel,
   stop,
   startGizmoWorkByName
 } = useBridge();
@@ -104,6 +112,21 @@ const menuOpen = ref(true);
 const activePanel = ref('modules');
 // Objetivo del Chat Principal. Gizmo es el objetivo por defecto.
 const chatTarget = ref('__gizmo__');
+// Catálogo de modelos/variantes disponibles (para los selectores de IA).
+const models = ref([]);
+// IA configurada en gentle-ai (default cuando un objetivo no eligió un modelo).
+const defaultModel = ref({ model: '', variant: '' });
+
+// Cargamos el catálogo y el default una vez, al montar.
+onMounted(async () => {
+  const res = await fetchModels();
+  if (res?.ok && Array.isArray(res.models)) {
+    models.value = res.models;
+  }
+  if (res?.defaultModel) {
+    defaultModel.value = res.defaultModel;
+  }
+});
 
 // Persistimos la lista de módulos; si queda vacía, limpiamos el resaltado.
 watch(
@@ -157,8 +180,8 @@ function handleUnfocus() {
 // módulo (con sus adjuntos opcionales). El eco local del mensaje se agrega solo
 // si hay texto.
 function handleModulePrompt({ project, message, attachments }) {
-  if (message) {
-    appendUserMessage(project.id, message);
+  if (message || attachments?.length) {
+    appendUserMessage(project.id, message, attachments);
   }
   // Un mensaje que arranca con `/` es un comando de opencode: se ejecuta como
   // comando (`--command`) por el camino de procesos, no como chat de Gizmo. El
@@ -188,15 +211,27 @@ function handleClearLogs(id) {
  * es automática en el bridge (al recibir el prompt), así que acá sólo reenviamos.
  */
 function handleMainSend({ projectId, cwd, message, attachments }) {
-  // El asistente Gizmo usa su propio canal de chat (sesión continua). No arranca
-  // ninguna cámara y, por ahora, no acepta adjuntos.
-  if (projectId === '__gizmo__') {
-    // Eco local del mensaje del usuario (el bridge no lo reemite). Solo si hay
-    // texto: los adjuntos no se soportan en el chat de Gizmo.
+  const isCommand = typeof message === 'string' && message.trim().startsWith('/');
+  // Los comandos son orquestación: si se piden desde el chat de Gizmo, corren en
+  // el Orquestador (y el panel cambia a ese objetivo para que veas la salida).
+  if (isCommand && projectId === '__gizmo__') {
+    chatTarget.value = '__main__';
     if (message) {
-      appendUserMessage('__gizmo__', message);
+      appendUserMessage('__main__', message);
     }
-    sendGizmoChat({ targetId: '__gizmo__', cwd, name: 'Gizmo', message });
+    sendPrompt({ projectId: '__main__', cwd, message, attachments });
+    return;
+  }
+  // El asistente Gizmo usa su propio canal de chat (sesión continua). No arranca
+  // ninguna cámara. Acepta adjuntos (imágenes) igual que los módulos.
+  if (projectId === '__gizmo__') {
+    // Eco local del mensaje del usuario con sus imágenes (el bridge no lo
+    // reemite). El chat de Gizmo SÍ acepta adjuntos: el bridge los escribe a
+    // temporales y los pasa al proceso con `--file` para que Gizmo los analice.
+    if (message || attachments?.length) {
+      appendUserMessage('__gizmo__', message, attachments);
+    }
+    sendGizmoChat({ targetId: '__gizmo__', cwd, name: 'Gizmo', message, attachments });
     return;
   }
   // El orquestador (`__main__`) y los módulos reales van por `agent:prompt`.
@@ -238,6 +273,33 @@ function handleGizmoStop(projectId) {
   stopGizmo(projectId);
 }
 
+/** Cambia la IA/variante de un objetivo (cámara o chat de Gizmo). */
+function handleChangeModel({ targetId, model, variant }) {
+  const ok = setModuleModel({ targetId, model, variant });
+  if (!ok) {
+    appendSystemMessage(targetId, 'No se pudo cambiar la IA: el bridge no está conectado.');
+  }
+}
+
+/** Empieza una conversación nueva: resetea la sesión del bridge y limpia la vista. */
+function handleNewConversation(targetId) {
+  resetGizmoChat(targetId);
+  clearLogs(targetId);
+}
+
+/** Retoma una sesión de opencode anterior: trae sus mensajes y la continúa. */
+async function handleSelectSession({ targetId, sessionId }) {
+  const result = await loadGizmoSession({
+    targetId,
+    cwd: workspaceRoot.value,
+    name: 'Gizmo',
+    sessionId
+  });
+  if (!result?.ok) {
+    appendSystemMessage(targetId, result?.error || 'No se pudo cargar la sesión anterior.');
+  }
+}
+
 /**
  * Quita un módulo del dashboard: suelta su worker de Gizmo, detiene el proceso
  * del módulo (si corresponde), lo saca de la lista cargada y limpia el
@@ -273,6 +335,36 @@ function handleGizmoWorkByName(names) {
   const ok = startGizmoWorkByName(names, basePath.value);
   if (!ok) {
     appendSystemMessage('__gizmo__', 'No se pudo pedir trabajo: el bridge no está conectado.');
+  }
+}
+
+/**
+ * Carga como módulos los proyectos elegidos en "Módulos sin tareas": cada uno
+ * aparece como cámara en la grilla. No arranca workers de Gizmo; la activación
+ * del proceso es automática cuando el módulo recibe un prompt.
+ */
+function handleAddModules(modules) {
+  if (!Array.isArray(modules) || modules.length === 0) {
+    return;
+  }
+  for (const project of modules) {
+    if (!project?.id) {
+      continue;
+    }
+    if (loadedModules.value.some((module) => module.id === project.id)) {
+      continue;
+    }
+    loadedModules.value.push({
+      id: project.id,
+      name: project.name,
+      path: project.path,
+      kind: project.kind || 'module',
+      hasPackageJson: !!project.hasPackageJson,
+      hasGit: !!project.hasGit
+    });
+  }
+  if (!highlightedId.value && loadedModules.value.length > 0) {
+    highlightedId.value = loadedModules.value[0].id;
   }
 }
 
@@ -344,12 +436,15 @@ watch(gizmoTargets, (targets) => {
         :highlighted-id="highlightedId"
         :focused-id="focusedId"
         :gizmo-modules="gizmoModules"
+        :models="models"
+        :default-model="defaultModel"
         @module-prompt="handleModulePrompt"
         @clear-logs="handleClearLogs"
         @focus="handleFocus"
         @unfocus="handleUnfocus"
         @answer="handleGizmoAnswer"
         @remove="handleRemoveModule"
+        @change-model="handleChangeModel"
       />
     </main>
 
@@ -372,15 +467,20 @@ watch(gizmoTargets, (targets) => {
       @select-panel="handleSelectPanel"
       @close-panel="handleClosePanel"
     >
-      <!-- Módulos: el selector de "Módulos con tareas". Elegir chips y
-           "Trabajar" arranca los workers vía `gizmo:work`. -->
+      <!-- Módulos: dos apartados. "Módulos sin tareas" escanea el html y abre
+           cámaras de los elegidos; "Módulos con tareas" arranca workers vía
+           `gizmo:work`. -->
       <ModulesPanel
         v-if="activePanel === 'modules'"
         :connected="connected"
         :last-error="lastError"
         :busy="gizmoChatBusy"
         :fetch-tasks="fetchGizmoTasks"
+        :scan="scan"
+        :base-path="basePath"
+        :loaded-ids="loadedModules.map((module) => module.id)"
         @work="handleGizmoWorkByName"
+        @add-modules="handleAddModules"
       />
 
       <!-- Chat Principal: consola de chat. Arranca VACÍA: el primer turno lo
@@ -395,18 +495,25 @@ watch(gizmoTargets, (targets) => {
         :target="chatTarget"
         :work-items="gizmoWorkItems"
         :gizmo-modules="gizmoModules"
+        :fetch-sessions="fetchSessions"
+        :delete-session="deleteSession"
+        :models="models"
+        :default-model="defaultModel"
         @send="handleMainSend"
         @clear-logs="handleClearLogs"
         @update:target="chatTarget = $event"
         @answer="handleGizmoAnswer"
         @stop="handleGizmoStop"
+        @new-conversation="handleNewConversation"
+        @select-session="handleSelectSession"
+        @change-model="handleChangeModel"
       />
 
-      <!-- Consumo y normativas: marcador de posición en esta etapa. -->
-      <PanelPlaceholder
+      <!-- Consumo: monitoreo de las cámaras activas (modelo, tokens, costo). -->
+      <ConsumptionPanel
         v-else-if="activePanel === 'consumption'"
-        title="Monitoreo de Consumo"
-        icon="fa-gauge-high"
+        :gizmo-modules="gizmoModules"
+        :modules="loadedModules"
       />
 
       <PanelPlaceholder

@@ -18,7 +18,9 @@ import cors from 'cors';
 
 import { scanProjects } from './src/scanner.js';
 import { fetchGizmoTasks } from './src/gizmo.js';
+import { listSessions, exportSessionMessages, deleteSession } from './src/sessions.js';
 import { listCommands } from './src/commands.js';
+import { readModelCatalog } from './src/models.js';
 import { ProcessManager } from './src/processManager.js';
 import { GizmoManager } from './src/gizmoManager.js';
 import { createWsHub } from './src/wsHub.js';
@@ -81,6 +83,47 @@ app.get('/api/gizmo/tasks', async (_req, res) => {
 // descripción; nunca rutas, tokens ni URLs de tareas.
 app.get('/api/commands', (_req, res) => {
   res.json({ ok: true, commands: listCommands() });
+});
+
+// Catálogo de modelos y variantes disponibles (solo ids; sin credenciales) y el
+// modelo por defecto configurado en gentle-ai (para preseleccionarlo).
+app.get('/api/models', (_req, res) => {
+  res.json({
+    ok: true,
+    models: readModelCatalog(),
+    defaultModel: gizmoManager.getDefaultModel()
+  });
+});
+
+// Sesiones de opencode de un directorio (para "volver" a una conversación).
+// Solo id, título y fechas; nunca tokens ni contenido.
+app.get('/api/sessions', async (req, res) => {
+  try {
+    const result = await listSessions(req.query.directory);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || 'Sessions failed' });
+  }
+});
+
+// Mensajes de una sesión de opencode (para replayear la conversación al volver).
+app.get('/api/session/messages', async (req, res) => {
+  try {
+    const result = await exportSessionMessages(req.query.directory, req.query.id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || 'Session export failed' });
+  }
+});
+
+// Borra una sesión de opencode.
+app.delete('/api/sessions', async (req, res) => {
+  try {
+    const result = await deleteSession(req.query.directory, req.query.id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || 'Session delete failed' });
+  }
 });
 
 // Cualquier otra ruta devuelve 404 en JSON.
