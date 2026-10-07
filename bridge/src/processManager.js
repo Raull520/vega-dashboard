@@ -5,10 +5,13 @@
  * activados) y de las ejecuciones de `opencode run`.
  *
  * Dos conceptos distintos, fáciles de confundir:
- *  - Cámara ACTIVADA: el proyecto reservó un lugar de concurrencia. Todavía
- *    no hay ningún proceso abierto. Se activa con `process:start`.
+ *  - Cámara ACTIVADA/VISIBLE: el proyecto está cargado y visible en la grilla.
+ *    NO consume ningún cupo de ejecución. Se activa con `process:start`.
  *  - Ejecución (run): un proceso hijo `opencode run` lanzado por un prompt.
- *    Se dispara con `agent:prompt`.
+ *    Se dispara con `agent:prompt` y consume un cupo del limitador compartido.
+ *
+ * Cuando no hay cupo, el prompt NO se rechaza: queda en una cola FIFO y arranca
+ * solo cuando se libera un lugar (avisa "En espera de cupo…" por la consola).
  *
  * Regla clave: NUNCA lanzamos la TUI interactiva de OpenCode. Siempre usamos
  * el subcomando `opencode run`, que es no interactivo y escribe su salida por
@@ -31,6 +34,7 @@ import { EventEmitter } from 'node:events';
 import { spawnCommand } from './spawnCommand.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
 import { parseSlashCommand } from './commands.js';
+import { createRunLimiter } from './runLimiter.js';
 
 // Cualquier línea que mencione gentle-ai se marca como stream "gentle".
 const GENTLE_PATTERN = /gentle-?ai/i;
@@ -57,13 +61,20 @@ export const STATUS = {
 };
 
 export class ProcessManager extends EventEmitter {
-  constructor({ maxConcurrency = 2, spawnFn = spawnCommand } = {}) {
+  constructor({ maxConcurrency = 2, spawnFn = spawnCommand, limiter } = {}) {
     super();
     const parsed = Number(maxConcurrency);
     this.maxConcurrency = Number.isFinite(parsed) ? parsed : 2;
     // Función de spawn inyectable. Por defecto usa el spawn real, pero los tests
     // pueden pasar una falsa para inspeccionar los argumentos sin lanzar nada.
     this.spawnFn = spawnFn;
+    // Limitador de ejecuciones COMPARTIDO. `server.js` inyecta uno único para
+    // que el presupuesto de procesos sea global; si no lo inyectan, creamos uno
+    // propio. El manager decide QUÉ lanzar; el limitador decide CUÁNDO.
+    this.limiter = limiter || createRunLimiter({ max: this.maxConcurrency });
+    // El límite del limitador es la fuente única de verdad (por si nos pasaron
+    // un limitador compartido con otro `max`).
+    this.maxConcurrency = this.limiter.max;
     /**
      * Mapa projectId -> cámara.
      * @type {Map<string, {
@@ -75,6 +86,12 @@ export class ProcessManager extends EventEmitter {
      *     child: import('node:child_process').ChildProcess,
      *     buffers: { stdout: string, stderr: string },
      *     stopping: boolean,
+     *     tempFiles: string[],
+     *     limited: boolean,
+     *     released: boolean
+     *   },
+     *   pending: null | {
+     *     cancel: () => boolean,
      *     tempFiles: string[]
      *   }
      * }>}
@@ -82,7 +99,7 @@ export class ProcessManager extends EventEmitter {
     this.cameras = new Map();
   }
 
-  /** Cantidad de cámaras activadas (ocupan un lugar de concurrencia). */
+  /** Cantidad de cámaras activadas (visibles en la grilla; no consumen cupo). */
   activeCount() {
     return [...this.cameras.values()].filter(
       (camera) =>
@@ -95,6 +112,8 @@ export class ProcessManager extends EventEmitter {
   setConcurrency(max) {
     const parsed = Number(max);
     this.maxConcurrency = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    // Mantenemos el limitador compartido en sync: cambia el cupo y re-empuja.
+    this.limiter.setMax(this.maxConcurrency);
     this.emit('concurrency', { max: this.maxConcurrency });
     return this.maxConcurrency;
   }
@@ -109,14 +128,10 @@ export class ProcessManager extends EventEmitter {
     return Boolean(this.cameras.get(projectId)?.run);
   }
 
-  /** ¿Queda lugar para activar otra cámara? (0 = sin límite). */
-  #hasCapacity() {
-    return this.maxConcurrency === 0 || this.activeCount() < this.maxConcurrency;
-  }
-
   /**
-   * Activa una cámara: reserva un lugar de concurrencia y la marca `active`.
-   * NO lanza ningún proceso. Es idempotente si ya estaba activada.
+   * Activa una cámara: la marca `active` para que sea visible en la grilla.
+   * NO reserva cupo de ejecución ni lanza ningún proceso (la activación es solo
+   * visibilidad; el cupo se pide al ejecutar). Es idempotente si ya estaba.
    */
   activate({ projectId, cwd } = {}) {
     if (!projectId) {
@@ -128,26 +143,22 @@ export class ProcessManager extends EventEmitter {
     if (this.cameras.has(projectId)) {
       return { ok: true, alreadyActive: true };
     }
-    if (!this.#hasCapacity()) {
-      return {
-        ok: false,
-        error: `Concurrency limit reached (${this.maxConcurrency}). Stop a running project first.`
-      };
-    }
 
     this.cameras.set(projectId, {
       cwd,
       status: STATUS.ACTIVE,
       hasRun: false,
-      run: null
+      run: null,
+      pending: null
     });
     this.emit('state', { projectId, status: STATUS.ACTIVE });
     return { ok: true };
   }
 
   /**
-   * Desactiva una cámara: libera el lugar de concurrencia y mata cualquier
-   * ejecución en curso. Si se mató un proceso, el estado final es `stopped`.
+   * Desactiva una cámara: libera su visibilidad y mata cualquier ejecución en
+   * curso. Si además estaba esperando cupo, cancela su turno y limpia los
+   * adjuntos temporales. Si se mató un proceso, el estado final es `stopped`.
    */
   deactivate(projectId) {
     const camera = this.cameras.get(projectId);
@@ -166,6 +177,14 @@ export class ProcessManager extends EventEmitter {
       }
     }
 
+    // Si la ejecución estaba esperando cupo, cancelamos su turno (no hay proceso
+    // que matar) y limpiamos los adjuntos temporales que había escrito.
+    if (camera.pending) {
+      camera.pending.cancel();
+      this.#cleanupFiles(camera.pending.tempFiles);
+      camera.pending = null;
+    }
+
     this.cameras.delete(projectId);
     this.emit('state', { projectId, status: killed ? STATUS.STOPPED : STATUS.IDLE });
     return { ok: true };
@@ -174,14 +193,17 @@ export class ProcessManager extends EventEmitter {
   /**
    * Lanza `opencode run` con el mensaje indicado, en el cwd del proyecto.
    *
-   * - Proyecto real: si la cámara no estaba activada, se activa primero
-   *   (respetando el límite de concurrencia).
-   * - Objetivo virtual `__main__` (orquestador gentle-ai): NO reserva un lugar
-   *   de concurrencia ni necesita `process:start`. Corre en el `cwd` recibido.
-   * - Si ya hay una ejecución en curso para el mismo objetivo, se rechaza.
+   * - Proyecto real: si la cámara no estaba activada, se activa primero (solo
+   *   visibilidad, sin consumir cupo).
+   * - Objetivo virtual `__main__` (orquestador gentle-ai): NO consume cupo ni
+   *   necesita `process:start`. Corre en el `cwd` recibido, fuera del limitador.
+   * - Si ya hay una ejecución en curso O esperando cupo para el mismo objetivo,
+   *   se rechaza (ocupado). Esto NO es un rechazo por capacidad.
+   * - Si no hay cupo, el prompt queda en una cola FIFO y arranca solo cuando se
+   *   libera un lugar (avisa "En espera de cupo…" por la consola).
    * - A partir del segundo prompt del mismo objetivo se agrega `--continue`.
-   * - Los adjuntos (imágenes) se escriben como archivos temporales y se pasan
-   *   con `--file <ruta absoluta>`.
+   * - Los adjuntos (imágenes) se escriben como archivos temporales ANTES de
+   *   encolar y se pasan con `--file <ruta absoluta>`.
    * - Si el mensaje empieza con un slash-command conocido (`/sdd-status`), se
    *   ejecuta con `--command <nombre>` y el resto del texto viaja como
    *   argumentos del comando. Un `/comando-inexistente` se rechaza sin lanzar.
@@ -211,7 +233,8 @@ export class ProcessManager extends EventEmitter {
     const isMain = projectId === MAIN_TARGET;
 
     // Aseguramos que exista la "cámara" (estado por objetivo). El objetivo
-    // virtual se crea directo; un proyecto real pasa por `activate` (cupo).
+    // virtual se crea directo; un proyecto real pasa por `activate` (solo
+    // visibilidad: ya no se rechaza por capacidad).
     if (!this.cameras.has(projectId)) {
       if (isMain) {
         const mainCwd = cwd || process.env.VEGA_WORKSPACE_ROOT || process.cwd();
@@ -220,6 +243,7 @@ export class ProcessManager extends EventEmitter {
           status: STATUS.ACTIVE,
           hasRun: false,
           run: null,
+          pending: null,
           virtual: true
         });
         this.emit('state', { projectId, status: STATUS.ACTIVE });
@@ -232,8 +256,10 @@ export class ProcessManager extends EventEmitter {
     }
 
     const camera = this.cameras.get(projectId);
-    // Chequeo de "ocupado": no permitimos dos ejecuciones a la vez.
-    if (camera.run) {
+    // Chequeo de "ocupado": no permitimos dos ejecuciones a la vez para la misma
+    // cámara. Cuenta como ocupada tanto una ejecución EN CURSO (`run`) como una
+    // que está ESPERANDO cupo (`pending`). No es un rechazo por capacidad.
+    if (camera.run || camera.pending) {
       return { ok: false, error: `A run is already active for ${projectId}` };
     }
 
@@ -243,8 +269,9 @@ export class ProcessManager extends EventEmitter {
     }
     const continued = camera.hasRun;
 
-    // Validamos y escribimos los adjuntos ANTES de lanzar el proceso, así si
-    // algo falla no dejamos un proceso a medias.
+    // Validamos y escribimos los adjuntos ANTES de encolar/lanzar el proceso,
+    // así si algo falla no dejamos un proceso a medias (y al cancelar la cola se
+    // limpian los temporales).
     let tempFiles = [];
     try {
       const prepared = await this.#writeAttachments(attachments);
@@ -287,22 +314,95 @@ export class ProcessManager extends EventEmitter {
       args.push(message);
     }
 
+    // El contexto de arranque: se lo pasamos a `#startRun`, que se ejecuta ya
+    // (si hay cupo) o cuando el limitador libere un lugar (si quedó en cola).
+    const context = {
+      projectId,
+      camera,
+      runCwd,
+      args,
+      tempFiles,
+      continued,
+      resolvedAgent,
+      // `__main__` NO consume cupo: corre directo, fuera del limitador.
+      limited: !isMain
+    };
+
+    // El orquestador arranca siempre de inmediato (es el plano de control).
+    if (isMain) {
+      return this.#startRun(context);
+    }
+
+    // Encadenamos el arranque al limitador compartido: arranca ya si hay cupo;
+    // si no, queda en la cola FIFO hasta que se libere un lugar.
+    let startResult = null;
+    const { started, cancel } = this.limiter.enqueue(() => {
+      startResult = this.#startRun(context);
+    });
+
+    if (started) {
+      return startResult;
+    }
+
+    camera.pending = { cancel, tempFiles };
+    this.emit('log', {
+      projectId,
+      stream: 'system',
+      line: 'En espera de cupo…',
+      ts: Date.now()
+    });
+    return {
+      ok: true,
+      queued: true,
+      cwd: runCwd,
+      continued,
+      agent: resolvedAgent,
+      attachments: tempFiles.length
+    };
+  }
+
+  /**
+   * Arranca de verdad una ejecución: lanza `opencode run` y engancha sus
+   * eventos. Lo llama `runPrompt` directo (objetivo virtual) o el limitador
+   * cuando hay cupo. Devuelve el mismo resultado que `runPrompt`.
+   */
+  #startRun({ projectId, camera, runCwd, args, tempFiles, continued, resolvedAgent, limited }) {
+    // Defensivo: si la cámara ya no está (se desactivó mientras esperaba),
+    // limpiamos los temporales y liberamos el cupo sin lanzar nada.
+    if (this.cameras.get(projectId) !== camera) {
+      this.#cleanupFiles(tempFiles);
+      if (limited) {
+        this.limiter.release();
+      }
+      return { ok: false, error: `Project ${projectId} is no longer active` };
+    }
+
+    // Si venía esperando en la cola, ya dejó de estar pendiente.
+    camera.pending = null;
+
+    const run = {
+      child: null,
+      buffers: { stdout: '', stderr: '' },
+      stopping: false,
+      tempFiles,
+      // ¿Esta ejecución consumió un cupo del limitador? (`__main__` no).
+      limited,
+      // Evita liberar el cupo dos veces si el proceso emite 'error' y 'exit'.
+      released: false
+    };
+
     let child;
     try {
       child = this.spawnFn({ command: OPENCODE_BIN, args, cwd: runCwd });
     } catch (err) {
-      await this.#cleanupFiles(tempFiles);
+      this.#cleanupFiles(tempFiles);
+      this.#releaseRun(run);
       camera.status = STATUS.ERROR;
       this.emit('state', { projectId, status: STATUS.ERROR });
       return { ok: false, error: `Failed to spawn: ${err.message}` };
     }
 
-    const run = {
-      child,
-      buffers: { stdout: '', stderr: '' },
-      stopping: false,
-      tempFiles
-    };
+    run.child = child;
     camera.run = run;
     camera.status = STATUS.ACTIVE;
     camera.cwd = runCwd;
@@ -327,7 +427,8 @@ export class ProcessManager extends EventEmitter {
         current.status = STATUS.ERROR;
         this.emit('state', { projectId, status: STATUS.ERROR });
       }
-      // Limpieza best-effort de los adjuntos temporales.
+      // Liberamos el cupo aunque la cámara ya no exista.
+      this.#releaseRun(run);
       this.#cleanupFiles(run.tempFiles);
     });
 
@@ -341,7 +442,9 @@ export class ProcessManager extends EventEmitter {
         current.status = run.stopping ? STATUS.STOPPED : STATUS.ACTIVE;
         this.emit('state', { projectId, status: current.status });
       }
-      // Limpieza best-effort de los adjuntos temporales.
+      // Liberamos el cupo FUERA del guard `if (current)`: aunque la cámara se
+      // haya matado o desactivado, su lugar vuelve al limitador para el próximo.
+      this.#releaseRun(run);
       this.#cleanupFiles(run.tempFiles);
       this.emit('exit', { projectId, code, signal });
     });
@@ -354,6 +457,17 @@ export class ProcessManager extends EventEmitter {
       agent: resolvedAgent,
       attachments: tempFiles.length
     };
+  }
+
+  /** Libera el cupo del limitador que consumió una ejecución (una sola vez). */
+  #releaseRun(run) {
+    if (run.released) {
+      return;
+    }
+    run.released = true;
+    if (run.limited) {
+      this.limiter.release();
+    }
   }
 
   /**
@@ -448,6 +562,8 @@ export class ProcessManager extends EventEmitter {
     for (const projectId of [...this.cameras.keys()]) {
       this.deactivate(projectId);
     }
+    // Red de seguridad: vacía cualquier ticket que hubiera quedado en la cola.
+    this.limiter.clear();
   }
 }
 

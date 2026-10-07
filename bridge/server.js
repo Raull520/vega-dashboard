@@ -12,7 +12,11 @@
  *
  * WebSocket: ws://localhost:<PORT>/ws
  */
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import express from 'express';
 import cors from 'cors';
 
@@ -23,13 +27,29 @@ import { listCommands } from './src/commands.js';
 import { readModelCatalog } from './src/models.js';
 import { ProcessManager } from './src/processManager.js';
 import { GizmoManager } from './src/gizmoManager.js';
+import { createRunLimiter } from './src/runLimiter.js';
 import { createWsHub } from './src/wsHub.js';
 
 // Puerto del bridge (se puede cambiar con la variable PORT).
 const PORT = Number(process.env.PORT) || 8787;
-// Límite de concurrencia inicial (se puede cambiar con MAX_CONCURRENCY).
-// Por defecto 0 = sin límite: todas las cámaras pueden estar activas a la vez.
-const DEFAULT_MAX_CONCURRENCY = Number(process.env.MAX_CONCURRENCY) || 0;
+
+/**
+ * Parsea `MAX_CONCURRENCY` a prueba de errores:
+ *  - ausente, vacía o no numérica → 3 (valor por defecto).
+ *  - `0` explícito → sin límite.
+ * Así un typo (por ejemplo `MAX_CONCURRENCY=abc`) ya NO quita el límite en
+ * silencio, que era el problema del viejo `Number(env) || 0`.
+ */
+function parseMaxConcurrency(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return 3;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 3;
+}
+
+// Límite de ejecuciones simultáneas (cupos). 0 = sin límite.
+const DEFAULT_MAX_CONCURRENCY = parseMaxConcurrency(process.env.MAX_CONCURRENCY);
 
 const app = express();
 // Habilitamos CORS para que el frontend (otro puerto) pueda llamar al bridge.
@@ -38,10 +58,20 @@ app.use(express.json({ limit: '1mb' }));
 
 const server = http.createServer(app);
 
-// El ProcessManager es el dueño de las cámaras y de los procesos hijos.
-const processManager = new ProcessManager({ maxConcurrency: DEFAULT_MAX_CONCURRENCY });
-// El GizmoManager orquesta los turnos de trabajo del agente Gizmo.
-const gizmoManager = new GizmoManager();
+// Limitador COMPARTIDO: un único presupuesto de procesos para las cámaras y los
+// turnos de Gizmo, así el total de `opencode` corriendo nunca se desborda.
+const runLimiter = createRunLimiter({ max: DEFAULT_MAX_CONCURRENCY });
+
+// El ProcessManager es el dueño de las cámaras y de los procesos hijos. Le
+// inyectamos el limitador compartido (solo visibilidad al activar; el cupo se
+// pide al ejecutar).
+const processManager = new ProcessManager({
+  maxConcurrency: DEFAULT_MAX_CONCURRENCY,
+  limiter: runLimiter
+});
+// El GizmoManager orquesta los turnos de trabajo del agente Gizmo. Recibe el
+// mismo limitador compartido (su uso llega en un slice posterior).
+const gizmoManager = new GizmoManager({ limiter: runLimiter });
 // El hub comparte el mismo servidor HTTP y usa el ProcessManager + GizmoManager.
 const hub = createWsHub({
   server,
@@ -125,6 +155,37 @@ app.delete('/api/sessions', async (req, res) => {
     res.status(500).json({ ok: false, error: err.message || 'Session delete failed' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Modo liviano: el bridge sirve el build del frontend (`frontend/dist`) cuando
+// existe, así la app corre sin un servidor Vite residente (y el WebSocket queda
+// en el mismo origen). En desarrollo, sin build, no montamos nada y Vite sigue
+// sirviendo la interfaz.
+// ---------------------------------------------------------------------------
+// Resolvemos `frontend/dist` relativo a la ubicación de ESTE archivo ESM, para
+// que funcione sin importar el directorio desde el que se lance el bridge.
+const BRIDGE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.resolve(BRIDGE_DIR, '../frontend/dist');
+const INDEX_HTML = path.join(DIST_DIR, 'index.html');
+const HAS_DIST = fs.existsSync(INDEX_HTML);
+
+if (HAS_DIST) {
+  // Assets estáticos del build (`/assets/*.js`, `/gizmo.png`, etc.).
+  app.use(express.static(DIST_DIR));
+  // Fallback SPA: cualquier GET/HEAD que NO sea `/api` ni `/ws` y que no haya
+  // matcheado un archivo real devuelve `index.html`. Las rutas de la API se
+  // registran antes (nunca quedan tapadas) y el upgrade `/ws` lo maneja el hub
+  // de WebSockets fuera de Express.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return next();
+    }
+    if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+      return next();
+    }
+    res.sendFile(INDEX_HTML);
+  });
+}
 
 // Cualquier otra ruta devuelve 404 en JSON.
 app.use((_req, res) => {

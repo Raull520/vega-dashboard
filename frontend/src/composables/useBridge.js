@@ -11,13 +11,39 @@
  */
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 
-// Puerto donde escucha el bridge. Debe coincidir con bridge/server.js.
+// Puerto donde escucha el bridge en desarrollo. Debe coincidir con bridge/server.js.
 const WS_PORT = 8787;
-// Máximo de líneas de consola que guardamos por proyecto (para no crecer sin fin).
-const MAX_LOG_LINES = 500;
+// `import.meta.env.DEV` lo inyecta Vite: `true` bajo `vite dev`, y ausente en el
+// build de producción y en un entorno Node. Con optional chaining el módulo
+// sigue siendo importable fuera de Vite (por ejemplo en un test en Node).
+const IS_DEV = import.meta.env?.DEV === true;
+// Máximo de líneas de consola que guardamos por proyecto. Por defecto 200 (antes
+// 500); se puede sobrescribir desde localStorage['vega:maxLogLines'] con un
+// entero mayor que 0. Así el operador ajusta el historial sin recompilar.
+const DEFAULT_MAX_LOG_LINES = 200;
+const MAX_LOG_LINES_STORAGE_KEY = 'vega:maxLogLines';
+// Ventana de agrupado de logs ENTRANTES (~50 ms), espejo del bridge (T5): una
+// ráfaga de frames `log` se aplica en un solo tick para no re-renderizar por línea.
+const INBOUND_LOG_FLUSH_MS = 50;
 // Tiempos de reconexión automática (base y tope), en milisegundos.
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 10000;
+
+/**
+ * Resuelve el límite de historial de logs: `localStorage['vega:maxLogLines']`
+ * si es un entero > 0; en cualquier otro caso, el valor por defecto (200).
+ */
+function resolveMaxLogLines() {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return DEFAULT_MAX_LOG_LINES;
+  }
+  const raw = window.localStorage.getItem(MAX_LOG_LINES_STORAGE_KEY);
+  const parsed = Number.parseInt(raw ?? '', 10);
+  if (Number.isInteger(parsed) && parsed > 0) {
+    return parsed;
+  }
+  return DEFAULT_MAX_LOG_LINES;
+}
 
 /**
  * Deduce el host del bridge a partir de la URL de la página, para que el
@@ -31,12 +57,31 @@ function resolveHost() {
 }
 
 /**
- * Base HTTP del bridge, deducida del host de la página. Está a nivel de módulo
- * para poder ofrecer `fetchCommands()` sin abrir una conexión WebSocket (los
- * compositores de las cámaras lo usan y no deben crear su propio socket).
+ * Base HTTP del bridge. En desarrollo el frontend lo sirve Vite y el bridge
+ * escucha en `:8787`. En el build de producción el bridge sirve la interfaz en
+ * el MISMO origen, así que usamos `window.location.origin` y funciona con
+ * cualquier `PORT`. Está a nivel de módulo para poder ofrecer `fetchCommands()`
+ * sin abrir una conexión WebSocket (los compositores de las cámaras lo usan y
+ * no deben crear su propio socket).
  */
 function resolveHttpBase() {
+  if (!IS_DEV && typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
   return `http://${resolveHost()}:${WS_PORT}`;
+}
+
+/**
+ * URL del WebSocket del bridge. En desarrollo apunta a `:8787`; en el build de
+ * producción usa el MISMO origen que sirvió la página (mismo host y puerto),
+ * respetando `wss:` cuando la página corre bajo HTTPS.
+ */
+function resolveWsUrl() {
+  if (!IS_DEV && typeof window !== 'undefined' && window.location?.host) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+  return `ws://${resolveHost()}:${WS_PORT}/ws`;
 }
 
 /**
@@ -63,7 +108,7 @@ export async function fetchCommands() {
  */
 export function useBridge() {
   const host = resolveHost();
-  const wsUrl = `ws://${host}:${WS_PORT}/ws`;
+  const wsUrl = resolveWsUrl();
   const httpBase = resolveHttpBase();
 
   // Estado reactivo compartido con los componentes.
@@ -95,6 +140,15 @@ export function useBridge() {
   let reconnectTimer = null;
   let disposed = false;
 
+  // Límite de historial resuelto una vez por instancia (default 200, override).
+  const maxLogLines = resolveMaxLogLines();
+
+  // Cola de logs entrantes (T7c). Acumulamos los frames `log` que llegan
+  // juntos y los aplicamos en un único vaciado, para colapsar una ráfaga en
+  // UNA sola actualización reactiva de Vue. El shape de cada entrada no cambia.
+  let pendingLogs = [];
+  let pendingLogTimer = null;
+
   /** Devuelve (creando si hace falta) la lista de logs de un proyecto. */
   function ensureLogBucket(projectId) {
     if (!logs[projectId]) {
@@ -110,8 +164,32 @@ export function useBridge() {
     }
     const bucket = ensureLogBucket(projectId);
     bucket.push({ stream, line, ts: ts || Date.now() });
-    if (bucket.length > MAX_LOG_LINES) {
-      bucket.splice(0, bucket.length - MAX_LOG_LINES);
+    if (bucket.length > maxLogLines) {
+      bucket.splice(0, bucket.length - maxLogLines);
+    }
+  }
+
+  /**
+   * Vacía la cola de logs entrantes aplicándolos en orden de llegada. Como todo
+   * el lote se aplica en el mismo tick, Vue hace una sola actualización.
+   */
+  function flushPendingLogs() {
+    pendingLogTimer = null;
+    if (pendingLogs.length === 0) {
+      return;
+    }
+    const batch = pendingLogs;
+    pendingLogs = [];
+    for (const payload of batch) {
+      appendLog(payload);
+    }
+  }
+
+  /** Encola un frame `log` entrante y programa el vaciado si no hay uno pendiente. */
+  function enqueueInboundLog(payload) {
+    pendingLogs.push(payload);
+    if (pendingLogTimer === null) {
+      pendingLogTimer = setTimeout(flushPendingLogs, INBOUND_LOG_FLUSH_MS);
     }
   }
 
@@ -148,6 +226,9 @@ export function useBridge() {
     if (!projectId) {
       return;
     }
+    // Aplicamos primero lo que ya llegó del bridge para que el eco del usuario
+    // quede después de los mensajes previos y no se mezcle el orden.
+    flushPendingLogs();
     const bucket = ensureLogBucket(projectId);
     const entry = { stream: 'user', line, ts: Date.now() };
     const images = normalizeUserAttachments(attachments);
@@ -155,8 +236,8 @@ export function useBridge() {
       entry.attachments = images;
     }
     bucket.push(entry);
-    if (bucket.length > MAX_LOG_LINES) {
-      bucket.splice(0, bucket.length - MAX_LOG_LINES);
+    if (bucket.length > maxLogLines) {
+      bucket.splice(0, bucket.length - maxLogLines);
     }
   }
 
@@ -166,6 +247,9 @@ export function useBridge() {
    * esta puerta permite al frontend anotar sus propios mensajes.
    */
   function appendSystemMessage(projectId, line) {
+    // Igual que el eco del usuario: primero vaciamos lo pendiente para no
+    // adelantar el mensaje de sistema respecto de líneas ya recibidas.
+    flushPendingLogs();
     appendLog({ projectId, stream: 'system', line, ts: Date.now() });
   }
 
@@ -206,7 +290,9 @@ export function useBridge() {
         setStatus(payload.projectId, payload.status);
         break;
       case 'log':
-        appendLog(payload);
+        // Agrupamos los `log` entrantes (~50 ms, espejo del bridge) para que una
+        // ráfaga se aplique en una sola actualización reactiva.
+        enqueueInboundLog(payload);
         break;
       case 'process:exit':
         // El bridge también emite project:state; esto es solo una red de seguridad.
@@ -377,6 +463,9 @@ export function useBridge() {
       return { ok: false, error: res?.error || 'No se pudo cargar la sesión' };
     }
     // Reemplazamos la conversación del objetivo con los mensajes de la sesión.
+    // Antes vaciamos lo pendiente para que líneas batcheadas viejas NO resuciten
+    // por encima de la conversación recién cargada.
+    flushPendingLogs();
     // Las imágenes adjuntas se restauran como miniaturas (con su orden).
     logs[targetId] = (Array.isArray(res.messages) ? res.messages : []).map((message) => {
       const entry = {
@@ -481,6 +570,9 @@ export function useBridge() {
 
   /** Borra los logs de un proyecto. */
   function clearLogs(projectId) {
+    // Vaciamos lo pendiente ANTES de limpiar: si no, al vencer la ventana de
+    // batch esas líneas volverían a aparecer sobre la lista ya vaciada.
+    flushPendingLogs();
     logs[projectId] = [];
   }
 
@@ -541,6 +633,11 @@ export function useBridge() {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    // Descartamos el vaciado pendiente de logs entrantes para no dejar timers vivos.
+    if (pendingLogTimer !== null) {
+      clearTimeout(pendingLogTimer);
+      pendingLogTimer = null;
+    }
     if (socket) {
       socket.close();
       socket = null;
@@ -588,7 +685,7 @@ export function useBridge() {
     setModuleModel,
     resetGizmoChat,
     setGizmoSession,
-    MAX_LOG_LINES,
+    MAX_LOG_LINES: maxLogLines,
     disconnect
   };
 }

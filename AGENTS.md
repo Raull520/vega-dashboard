@@ -10,7 +10,8 @@ Escanea una carpeta con proyectos y permite elegir cuáles cargar como
 **módulos** en un shell tipo consola: la barra lateral izquierda lista los
 módulos cargados, la **grilla de cámaras** del centro muestra todos a la vez
 (cada uno con su consola en vivo y su barra de comando), y la consola principal
-al pie sirve para enviar instrucciones a **OpenCode** y ver la respuesta en vivo.
+(panel flotante de Gizmo) sirve para enviar instrucciones a **OpenCode** y ver
+la respuesta en vivo.
 
 - Corre **en tu máquina** (localhost). No es un servicio en la nube.
 - Usa dos aplicaciones hermanas: un **bridge** (Node/Express/WebSocket) y un
@@ -28,7 +29,8 @@ vega-dashboard/
 │  ├─ src/
 │  │  ├─ scanner.js             # Detecta proyectos dentro de una carpeta base
 │  │  ├─ processManager.js      # Administra módulos activados y `opencode run`
-│  │  ├─ wsHub.js               # Servidor WebSocket y enrutamiento de mensajes
+│  │  ├─ runLimiter.js          # Limitador COMPARTIDO de ejecuciones (módulos + Gizmo)
+│  │  ├─ wsHub.js               # Servidor WebSocket, batching de logs y enrutamiento
 │  │  ├─ spawnCommand.js        # Lanza procesos hijos de forma segura (Windows/POSIX)
 │  │  ├─ gizmo.js               # Consulta tareas pendientes de Gizmo (DEMO/APP)
 │  │  ├─ gizmoManager.js        # Orquesta los turnos de trabajo del agente Gizmo
@@ -61,7 +63,8 @@ vega-dashboard/
 │        ├─ GizmoAssistant.vue  # Botón flotante que abre el panel de chat de Gizmo
 │        ├─ GizmoTaskPicker.vue # Tareas por entorno (tabla): selección de módulos + "Trabajar"
 │        └─ ChatConversation.vue # Conversación estilo WhatsApp de la consola de Gizmo
-├─ package.json                 # Scripts raíz (install, dev, build, check)
+├─ package.json                 # Scripts raíz (install, dev, build, check, start)
+├─ start-vega.cmd               # Lanzador de un click: compila si falta, arranca el modo liviano y abre el navegador
 ├─ README.md                    # Guía rápida de instalación y uso
 └─ AGENTS.md                    # Este archivo
 ```
@@ -114,6 +117,10 @@ paneles, header) son **blancas**, y el texto principal es `night` (oscuro).
 - **Iconos**: se usan con **Font Awesome Free** (`@fortawesome/fontawesome-free`,
   importado una vez en `frontend/src/main.js`). La convención es
   `<i class="fa-solid fa-...">`. No se usan emojis como iconos.
+  **Solo familia Solid** (para aligerar): se importan `fontawesome.min.css`
+  (reglas base) + `solid.min.css` (fuente Solid). Si alguna vez necesitás un
+  ícono `fa-regular` o `fa-brands`, hay que **ampliar la importación** y volver a
+  compilar; mientras tanto, esos íconos no renderizan.
 - **Atajos visuales**: `vega-pulse` (animación de estado en ejecución),
   `.console-font` (tipografía monoespaciada), scrollbars finas y anillo de foco
   `steel` en `:focus-visible` se definen en `frontend/src/style.css`.
@@ -126,15 +133,27 @@ Requisitos: **Node.js 22+** (desarrollado en v22.14.0) y **npm 10+**.
 # 1) Instalar dependencias de bridge y frontend
 npm run install:all
 
-# 2) Terminal 1 — levantar el bridge (HTTP + WebSocket)
+# 2a) Modo liviano (recomendado): el bridge sirve la app compilada
+npm run build:frontend    # salida en frontend/dist/
+npm start                 # bridge en http://localhost:8787 sirviendo la UI
+# (o hacé doble clic en start-vega.cmd: compila si falta, arranca el bridge y
+#  abre el navegador por vos)
+
+# 2b) Modo desarrollo con Vite + HMR (opt-in), en dos terminales:
+# Terminal 1 — levantar el bridge (HTTP + WebSocket)
 npm run dev:bridge        # http://localhost:8787  (WebSocket: ws://localhost:8787/ws)
 
-# 3) Terminal 2 — levantar el frontend
+# Terminal 2 — levantar el frontend
 npm run dev:frontend      # http://localhost:5173
-
-# 4) Build de producción del frontend
-npm run build:frontend    # salida en frontend/dist/
 ```
+
+**Modo liviano (un solo proceso).** Al hacer `npm start` (o doble clic en
+`start-vega.cmd`) el bridge monta `express.static(frontend/dist)` y un *fallback*
+SPA hacia `dist/index.html` para cualquier GET que no sea `/api` ni `/ws`. Así la
+app y el WebSocket viven en el MISMO origen y NO hace falta un Vite residente.
+Las rutas `/api/*` y el upgrade `/ws` nunca quedan tapadas por los archivos
+estáticos. Si `frontend/dist` no existe (modo desarrollo sin build), el bridge no
+monta nada y Vite sigue sirviendo la interfaz.
 
 Puertos:
 
@@ -143,9 +162,11 @@ Puertos:
 | Bridge    | `8787`             | variable de entorno `PORT`      |
 | Frontend  | `5173`             | variable de entorno `VITE_PORT` |
 
-El frontend deduce el host del bridge a partir de la URL de la página
-(`window.location.hostname`), así funciona desde `localhost`, `127.0.0.1` o una
-IP de la red local sin configuración extra.
+El frontend deriva el origen del bridge según el modo: en desarrollo
+(`import.meta.env.DEV`) apunta a `:8787`, y en el build de producción usa el
+MISMO origen que sirvió la página (`window.location.host`), por lo que funciona
+con cualquier `PORT` y también desde `localhost`, `127.0.0.1` o una IP de la red
+local sin configuración extra.
 
 ## 5. Arquitectura y flujo de datos
 
@@ -231,7 +252,11 @@ elegidos pasan a la barra lateral y a la grilla de cámaras.
 `<iframe>`), así se evita el problema de sesiones compartidas por `localStorage`
 entre apps servidas por nginx. Tampoco hay botón *Activar/Desactivar* ni selector
 de concurrencia: cargar un módulo alcanza, y el bridge lo activa automáticamente
-cuando recibe un prompt. La concurrencia es **ilimitada por defecto** (`0`).
+cuando recibe un prompt. La **cola de ejecución de módulos** es aparte del estado
+visible: se ejecutan hasta `N` procesos `opencode` a la vez (por defecto **3**),
+y los prompts extra ESPERAN en una cola **FIFO** (con una línea `system`
+*"En espera de cupo…"*) hasta que un cupo se libera. Nunca se rechaza un módulo
+por capacidad. `MAX_CONCURRENCY=0` significa **sin límite**.
 
 **Persistencia (localStorage propio de Vega)**: `vega:modules` (objetos de los
 módulos cargados) y `vega:selectedModule` (id resaltado) se guardan en
@@ -591,11 +616,23 @@ viven las apps servidas por nginx.
   (lista `PROJECT_MARKERS`).
 - **¿Cómo funciona la concurrencia?** Ya no hay UI de concurrencia ni botón de
   activación: al cargar un módulo queda disponible y el bridge lo activa
-  automáticamente cuando recibe un prompt. El límite por defecto es **sin
-  límite** (`0`); se puede fijar al arrancar el bridge con la variable de
-  entorno `MAX_CONCURRENCY`, que alimenta `processManager.maxConcurrency`.
+  automáticamente cuando recibe un prompt. Un limitador COMPARTIDO
+  (`bridge/src/runLimiter.js`) acota el TOTAL de procesos `opencode` a la vez
+  (módulos y turnos de Gizmo juntos). El tope por defecto es **3**; los prompts
+  que lo superan ESPERAN en una cola **FIFO** y arrancan solos cuando se libera
+  un cupo (aviso `system` *"En espera de cupo…"* en la consola del módulo). No se
+  rechaza ningún módulo por capacidad. Se configura al arrancar el bridge con la
+  variable de entorno `MAX_CONCURRENCY`: `0` = **sin límite**, y un valor
+  ausente, vacío o inválido cae a `3` (no quita el tope en silencio).
+- **Tope de workers de Gizmo**: los turnos de trabajo de Gizmo usan el MISMO
+  limitador, así que nunca corren más de `N` procesos a la vez. Los workers que
+  no consiguen cupo quedan en el estado existente `queued` (*"En cola"*) y pasan
+  a `working` solos cuando un turno termina.
 - **¿Dónde se lanza OpenCode?** En `processManager.runPrompt`, que usa
   `spawnCommand` para arrancar `opencode run`.
+- **¿Cambiaste la UI?** Volvé a compilar (`npm run build:frontend`): el modo
+  liviano sirve `frontend/dist`, que es estático. Si no recompilás, ves la
+  versión vieja. Ver la **sección 10** (modo liviano y mantenimiento).
 
 ## 7. Solución de problemas
 
@@ -620,6 +657,12 @@ viven las apps servidas por nginx.
   siempre. `spawnCommand.js` **cierra el stdin del hijo** (`child.stdin.end()`)
   antes de devolverlo. Sin esto, todo turno se colgaba en `working` y el chat de
   Gizmo respondía *"Gizmo is busy on this target"*.
+- **Veo la interfaz vieja en el modo liviano**: el bridge sirve `frontend/dist`
+  (estático). Recompilá con `npm run build:frontend` y recargá. En desarrollo
+  (`npm run dev:frontend`) no hace falta, pero en modo liviano sí.
+- **Un módulo queda "En espera de cupo…"**: hay `MAX_CONCURRENCY` procesos
+  corriendo a la vez (default 3). Esperá a que termine alguno o subí
+  `MAX_CONCURRENCY` (0 = ilimitado). No es un error: es la cola FIFO.
 
 ## 8. Convenciones para contribuir
 
@@ -630,6 +673,8 @@ viven las apps servidas por nginx.
 - **Nombres en inglés, textos en español** (ver sección 3).
 - **No rompas el contrato**: si cambiás un `type` de WebSocket, actualizá el
   bridge, `useBridge.js` y esta documentación.
+- **Modo liviano obligatorio**: todo cambio debe funcionar y ser óptimo en el
+  modo liviano (`npm start`), no solo en el Vite dev. Ver la **sección 10**.
 
 ## 9. Reglas de Git (IMPORTANTE)
 
@@ -640,3 +685,119 @@ viven las apps servidas por nginx.
   su confirmación.
 - **Ruta base por defecto**: la carpeta a escanear por defecto es siempre
   `C:\projects`, porque ahí viven las apps servidas por nginx.
+
+## 10. Modo liviano: arquitectura, alcance y mantenimiento
+
+Sección de **lectura obligatoria** antes de cualquier cambio. Define por qué
+existe el modo liviano, qué piezas lo componen y las reglas para que siga
+funcionando óptimo en máquinas de bajos recursos (ej. Intel Celeron / 12 GB).
+
+### 10.1 Qué es y cómo se entra
+
+Vega tiene **dos modos de ejecución**:
+
+| Modo | Comando | Procesos | Para qué |
+| ---- | ------- | -------- | -------- |
+| **Liviano / producción** | `npm start` (o doble clic en `start-vega.cmd`) | **1** (el bridge sirviendo `frontend/dist`) | Uso diario, sobre todo en máquinas lentas |
+| **Desarrollo** | `npm run dev:bridge` + `npm run dev:frontend` | 2 (bridge + Vite) | Programar con HMR |
+
+Flujo del modo liviano:
+
+```bash
+npm run install:all        # una sola vez
+npm run build:frontend     # genera frontend/dist (obligatorio antes de servir)
+npm start                  # bridge en http://localhost:8787 sirviendo la UI
+```
+
+`start-vega.cmd` hace lo mismo pero **de un click**: si falta `frontend/dist` lo
+compila, arranca el bridge y abre el navegador. En modo liviano la UI y el
+WebSocket comparten **el mismo origen** (`http://localhost:8787`), así que no hay
+CORS ni puerto de Vite. El puerto se cambia con `PORT`.
+
+### 10.2 Piezas del modo liviano (qué se cambió y por qué)
+
+| Archivo | Rol en el modo liviano |
+| ------- | ---------------------- |
+| `bridge/src/runLimiter.js` | **Limitador compartido FIFO** de ejecuciones `opencode`. Acota el TOTAL de procesos simultáneos (módulos + workers de Gizmo). `max=0` = ilimitado. |
+| `bridge/src/processManager.js` | **Cola de ejecución de módulos**: activar un módulo ya no rechaza por cupo; el prompt encola y arranca solo al liberarse un cupo (aviso `system` *"En espera de cupo…"*). |
+| `bridge/src/gizmoManager.js` | Los turnos de Gizmo piden cupo al **mismo** limitador; los que no consiguen quedan en `queued` ("En cola") y arrancan solos. |
+| `bridge/src/wsHub.js` | **Batching de logs**: agrupa los frames `log` en una ventana de ~50 ms (FIFO) para no inundar de renders. |
+| `bridge/server.js` | Sirve **`frontend/dist` + fallback SPA** (antes del 404, sin tapar `/api` ni `/ws`); `MAX_CONCURRENCY` con parse NaN-safe; inyecta el limitador en ambos managers. |
+| `frontend/src/composables/useBridge.js` | Origen del bridge según modo; historial de logs **200** (`localStorage['vega:maxLogLines']`); batching de logs entrantes. |
+| `frontend/src/main.js` | **Font Awesome Solid-only** (menos CSS/fuentes). |
+| `package.json` | Script `start`. |
+| `start-vega.cmd` | Lanzador de un click. |
+
+### 10.3 Reglas de concurrencia (críticas)
+
+- Hay **un único cupo compartido**; el default es **3** procesos `opencode`
+  simultáneos. Se cambia con `MAX_CONCURRENCY` (`0` = sin límite; ausente, vacío
+  o inválido = 3).
+- **Ningún módulo se rechaza por capacidad**: se encola. El único rechazo válido
+  es "esta cámara ya tiene una ejecución en curso".
+- **Todo proceso `opencode` nuevo DEBE pasar por `runLimiter`.** Si agregás un
+  camino que spawnee `opencode` (como hizo `gizmoManager`), pedí cupo con
+  `limiter.enqueue(...)` y liberá con `limiter.release()` en el exit.
+- El objetivo virtual `__main__` (orquestador) **no** consume cupo: queda fuera
+  del limitador para poder gestionar la cola.
+
+### 10.4 Reglas de logs y render
+
+- El historial por cámara está acotado a **200 líneas** (configurable con
+  `localStorage['vega:maxLogLines']`).
+- Los logs se **batchean a ~50 ms** en ambos lados. El shape exacto
+  `{ type:'log', payload:{ projectId, stream, line, ts } }` y el orden
+  log-vs-log se preservan.
+- `debug` sigue llegando y se muestra; la consola lo oculta por defecto.
+- No agregues re-renders O(N) por línea: una ráfaga debe colapsar en **un** update.
+
+### 10.5 Reglas de iconos (Font Awesome)
+
+- Se importa **solo la familia Solid** (`fontawesome.min.css` + `solid.min.css`).
+- Si necesitás un ícono `fa-regular` o `fa-brands`, **ampliá la importación** y
+  recompilá; hasta entonces esos íconos no renderizan.
+
+### 10.6 Contrato de mantenimiento (REGLA DE ORO)
+
+> **De ahora en adelante, TODO cambio debe funcionar y ser óptimo en el modo
+> liviano, no solo en el Vite dev.**
+
+Checklist obligatorio para cualquier cambio futuro:
+
+1. **Compilá y probá en modo liviano**: `npm run build:frontend` y validá en
+   `npm start` (mismo origen), además de los gates de siempre.
+2. **No dependas de Vite en runtime**: nada de proxies/plugins dev-only. Para
+   diferencias por modo, usá el patrón existente (`import.meta.env.DEV` vs
+   `window.location.host`).
+3. **Ninguna UI nueva puede requerir el dev server**: todo debe funcionar
+   servido estáticamente desde `dist`.
+4. **Todo `opencode` nuevo pasa por `runLimiter`** (ver 10.3).
+5. **Todo log nuevo respeta el batching y el shape** (ver 10.4).
+6. **No agregues `type` de WS ni estados nuevos** sin actualizar bridge,
+   `useBridge.js` y este documento (los 3 a la vez).
+7. **No agregues dependencias pesadas** ni familias de iconos/fuentes enteras.
+8. **Nada de `<iframe>`** ni nada que requiera sesiones compartidas.
+9. **Antes de cerrar**: `npm run build:frontend`, `npm run check:agent-prompt`,
+   `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`, y una
+   prueba manual en modo liviano.
+
+### 10.7 Configuración y claves relevantes
+
+| Variable / clave | Default | Efecto |
+| ---------------- | ------- | ------ |
+| `PORT` | `8787` | Puerto del bridge (y de la UI en modo liviano) |
+| `MAX_CONCURRENCY` | `3` | Máximo de procesos `opencode` a la vez (`0` = ilimitado) |
+| `VITE_PORT` | `5173` | Puerto del Vite dev (solo desarrollo) |
+| `OPENCODE_BIN` | `opencode` | Ejecutable de OpenCode |
+| `VEGA_MODELS_PROVIDERS` | `opencode-go` | Providers del catálogo de modelos |
+| `vega:maxLogLines` (localStorage) | `200` | Historial de logs por cámara |
+
+### 10.8 Troubleshooting del modo liviano
+
+- **Veo la UI vieja**: `frontend/dist` es estático; recompilá
+  (`npm run build:frontend`) y recargá.
+- **No puedo entrar**: `npm start` necesita `frontend/dist`. Si no existe, el
+  bridge no monta estáticos (comportamiento en dev); usá `start-vega.cmd` o
+  compilá primero.
+- **Un módulo queda "En espera de cupo…"**: hay `MAX_CONCURRENCY` procesos
+  corriendo; esperá o subí el valor.
