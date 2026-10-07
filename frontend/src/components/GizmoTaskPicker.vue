@@ -150,6 +150,22 @@ function shortDate(value) {
   return value.slice(0, 10);
 }
 
+/**
+ * Formatea una fecha ISO como `YYYY-MM-DD HH:MM` en hora LOCAL (para la fecha
+ * de creación, que sí trae hora). Si no es una fecha válida, cae a `shortDate`.
+ */
+function shortDateTime(value) {
+  if (typeof value !== 'string' || !value) {
+    return '—';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return shortDate(value);
+  }
+  const pad = (number) => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 /** Consulta el resumen de tareas (al montar y al refrescar a mano). */
 async function refresh() {
   loading.value = true;
@@ -338,37 +354,43 @@ onMounted(refresh);
                 </span>
               </button>
 
-              <!-- Tabla compacta de tareas: #id, estado, creador y fecha. -->
-              <table class="mt-1 w-full table-fixed border-collapse text-[10px]">
-                <thead>
-                  <tr class="text-left text-sky">
-                    <th class="w-9 px-1 py-0.5 font-medium">#</th>
-                    <th class="w-24 px-1 py-0.5 font-medium">Estado</th>
-                    <th class="px-1 py-0.5 font-medium">Creador</th>
-                    <th class="w-16 px-1 py-0.5 font-medium">Fecha</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="task in mod.tasks" :key="`${mod.name}-${task.id}`" class="border-t border-sky/30">
-                    <td class="px-1 py-0.5 text-mid">{{ task.id ?? '—' }}</td>
-                    <td class="px-1 py-0.5">
-                      <span
-                        class="inline-block rounded border px-1 py-0.5 text-[9px] font-semibold"
-                        :class="statusClass(task.status)"
-                      >
-                        {{ task.status || '—' }}
-                      </span>
-                    </td>
-                    <td class="px-1 py-0.5 text-night">
-                      <span class="block truncate" :title="task.email">{{ task.email || '—' }}</span>
-                    </td>
-                    <td class="px-1 py-0.5 text-mid" :title="task.date || ''">{{ shortDate(task.date) }}</td>
-                  </tr>
-                  <tr v-if="mod.tasks.length === 0">
-                    <td colspan="4" class="px-1 py-0.5 text-sky">Sin detalle de tareas.</td>
-                  </tr>
-                </tbody>
-              </table>
+              <!-- Tabla compacta de tareas: id, estado, tipo, creador, creada y entrega. -->
+              <div class="mt-1 overflow-x-auto">
+                <table class="w-full min-w-[520px] table-fixed border-collapse text-[10px]">
+                  <thead>
+                    <tr class="text-left text-sky">
+                      <th class="w-9 px-1 py-0.5 font-medium">#</th>
+                      <th class="w-24 px-1 py-0.5 font-medium">Estado</th>
+                      <th class="w-16 px-1 py-0.5 font-medium">Tipo</th>
+                      <th class="px-1 py-0.5 font-medium">Creador</th>
+                      <th class="w-28 px-1 py-0.5 font-medium">Creada</th>
+                      <th class="w-20 px-1 py-0.5 font-medium">Entrega</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="task in mod.tasks" :key="`${mod.name}-${task.id}`" class="border-t border-sky/30">
+                      <td class="px-1 py-0.5 text-mid">{{ task.id ?? '—' }}</td>
+                      <td class="px-1 py-0.5">
+                        <span
+                          class="inline-block rounded border px-1 py-0.5 text-[9px] font-semibold"
+                          :class="statusClass(task.status)"
+                        >
+                          {{ task.status || '—' }}
+                        </span>
+                      </td>
+                      <td class="px-1 py-0.5 text-mid" :title="task.issueType || ''">{{ task.issueType || '—' }}</td>
+                      <td class="px-1 py-0.5 text-night">
+                        <span class="block truncate" :title="task.email">{{ task.email || '—' }}</span>
+                      </td>
+                      <td class="px-1 py-0.5 text-mid" :title="task.createdAt || ''">{{ shortDateTime(task.createdAt) }}</td>
+                      <td class="px-1 py-0.5 text-mid" :title="task.date || ''">{{ shortDate(task.date) }}</td>
+                    </tr>
+                    <tr v-if="mod.tasks.length === 0">
+                      <td colspan="6" class="px-1 py-0.5 text-sky">Sin detalle de tareas.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>

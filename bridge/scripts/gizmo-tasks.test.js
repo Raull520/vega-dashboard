@@ -41,6 +41,8 @@ const sampleResults = [
     created_by: 'creator@example.com',
     tester_email: 'tester@example.com',
     task_estimated_resolution_date: '2026-03-01',
+    created_at: '2026-02-01T10:30:00.000Z',
+    issue_type: 'BUG',
     module: { id: 1, name: 'Movilnet-Seller' }
   },
   {
@@ -86,13 +88,27 @@ step('orden: primero el módulo con fecha más próxima y sin fecha al final', (
   assert.equal(env.modules[1].nextDate, null);
 });
 
-step('tasks: cada tarea trae id/status/description/email/date', () => {
+step('tasks: cada tarea trae id/status/description/email/date/createdAt/issueType', () => {
   const mod = env.modules.find((m) => m.name.toLowerCase() === 'movilnet-seller');
   assert.equal(Array.isArray(mod.tasks), true);
   assert.equal(mod.tasks.length, 2);
   for (const task of mod.tasks) {
-    assert.deepEqual(Object.keys(task).sort(), ['date', 'description', 'email', 'id', 'status']);
+    assert.deepEqual(Object.keys(task).sort(), [
+      'createdAt',
+      'date',
+      'description',
+      'email',
+      'id',
+      'issueType',
+      'status'
+    ]);
   }
+  const t1 = mod.tasks.find((t) => t.id === 101);
+  assert.equal(t1.createdAt, '2026-02-01T10:30:00.000Z');
+  assert.equal(t1.issueType, 'BUG');
+  const t2 = mod.tasks.find((t) => t.id === 102);
+  assert.equal(t2.createdAt, null);
+  assert.equal(t2.issueType, '');
 });
 
 step('email: prefiere created_by (creador) sobre tester_email', () => {

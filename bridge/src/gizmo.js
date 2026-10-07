@@ -117,7 +117,11 @@ function toTaskSummary(task) {
     status: task?.status ?? '',
     description: task?.description ?? '',
     email: resolveTaskEmail(task),
-    date: task?.task_estimated_resolution_date ?? null
+    // Fecha estimada de resolución (día) y fecha de creación (con hora).
+    date: task?.task_estimated_resolution_date ?? null,
+    createdAt: task?.created_at ?? null,
+    // Tipo de incidencia (BUG, FEATURE, ...).
+    issueType: task?.issue_type ?? ''
   };
 }
 

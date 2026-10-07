@@ -184,7 +184,7 @@ en la **consola de la cámara** de ese módulo.
 | ------ | ------------- | -------------------------- | ------------------------------------------------------------------------------- |
 | GET    | `/api/health` | —                          | `{ "ok": true }`                                                                |
 | POST   | `/api/scan`   | `{ "basePath": "<dir>" }`  | `{ "basePath", "projects": [{ id, name, path, kind, hasPackageJson, hasGit }] }` |
-| GET    | `/api/gizmo/tasks` | —                     | `{ "ok", "generatedAt", "total", "failedTesting", "environments": [{ "name", "ok", "count", "failedTesting", "modules": [{ "name", "count", "failedTesting", "nextDate" }] }] }` |
+| GET    | `/api/gizmo/tasks` | —                     | `{ "ok", "generatedAt", "total", "failedTesting", "environments": [{ "name", "ok", "count", "failedTesting", "modules": [{ "name", "count", "failedTesting", "nextDate", "tasks": [{ "id", "status", "description", "email", "issueType", "date", "createdAt" }] }] }] }` |
 | GET    | `/api/gizmo/tokens` | —                    | `{ "ok": true, "environments": [{ "name", "configured" }] }` (nunca el valor) |
 | POST   | `/api/gizmo/tokens` | `{ "environment", "token" }` | `{ "ok": true, "environment" }` o `{ "ok": false, "error" }`    |
 

@@ -326,10 +326,11 @@ parts con `url` data URL se devuelven en `images`. Envuelve `opencode export
 
 `GET /api/gizmo/tasks` devuelve el resumen de tareas pendientes de Acme. Cada
 entorno tiene la forma `{ name, ok, count, failedTesting, modules: [...] }`; cada
-módulo es `{ name, count, failedTesting, nextDate, tasks: [ { id, status, description, email, date } ] }`,
+módulo es `{ name, count, failedTesting, nextDate, tasks: [ { id, status, description, email, issueType, date, createdAt } ] }`,
 donde `tasks` es la lista de tareas de ese módulo: `id` (número/identificador),
-`status`, `description`, `email` (correo de quien la creó) y `date` (fecha
-estimada de resolución, si la hay). Un entorno que falla devuelve
+`status`, `description`, `email` (correo de quien la creó), `issueType` (tipo de
+incidencia, p. ej. `BUG`), `date` (fecha estimada de resolución, si la hay) y
+`createdAt` (fecha de creación ISO con hora). Un entorno que falla devuelve
 `{ name, ok: false, error }` y no impide que el otro responda. `generatedAt` es la
 marca de tiempo (milisegundos) del cálculo.
 
