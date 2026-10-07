@@ -41,9 +41,40 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
     }
   }
 
+  // --- Agrupado de logs salientes (ventana de ~50 ms) -----------------------
+  // En vez de emitir un frame por línea, encolamos los `log` y los vaciamos
+  // juntos al vencer la ventana. Se conserva EXACTAMENTE el frame
+  // `{ type: 'log', payload: { projectId, stream, line, ts } }` y el orden de
+  // producción original (FIFO). Las líneas `debug` NO se filtran: siguen
+  // llegando al frontend, que decide mostrarlas u ocultarlas.
+  const LOG_FLUSH_MS = 50;
+  let logQueue = [];
+  let logFlushTimer = null;
+
+  /** Vacía la cola de logs emitiendo cada frame en su orden de llegada. */
+  function flushLogs() {
+    logFlushTimer = null;
+    if (logQueue.length === 0) {
+      return;
+    }
+    const batch = logQueue;
+    logQueue = [];
+    for (const payload of batch) {
+      broadcast('log', payload);
+    }
+  }
+
+  /** Encola una línea de log y programa el vaciado si aún no hay uno pendiente. */
+  function queueLog(payload) {
+    logQueue.push(payload);
+    if (logFlushTimer === null) {
+      logFlushTimer = setTimeout(flushLogs, LOG_FLUSH_MS);
+    }
+  }
+
   // Reenvía los eventos del ProcessManager a todos los clientes conectados.
   processManager.on('state', (payload) => broadcast('project:state', payload));
-  processManager.on('log', (payload) => broadcast('log', payload));
+  processManager.on('log', (payload) => queueLog(payload));
   processManager.on('exit', (payload) => broadcast('process:exit', payload));
   processManager.on('concurrency', (payload) => broadcast('concurrency:state', payload));
 
@@ -51,7 +82,7 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
   // Los turnos de Gizmo emiten `gizmo:module` (estado) y `log` (líneas).
   if (gizmoManager) {
     gizmoManager.on('module', (payload) => broadcast('gizmo:module', payload));
-    gizmoManager.on('log', (payload) => broadcast('log', payload));
+    gizmoManager.on('log', (payload) => queueLog(payload));
     // Targets resueltos: el frontend levanta una cámara por módulo.
     gizmoManager.on('targets', (payload) => broadcast('gizmo:targets', payload));
   }
@@ -186,7 +217,10 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
       }
       // Cambia el límite de concurrencia (0 = sin límite).
       case 'set:concurrency': {
-        // ProcessManager emite 'concurrency' y el hub ya lo difunde.
+        // ProcessManager emite 'concurrency' y el hub ya lo difunde. Además,
+        // `setConcurrency` ya aplica el nuevo máximo al limitador compartido y
+        // re-empuja la cola, así que NO hay que volver a llamar `setMax` acá
+        // (evita aplicarlo dos veces).
         processManager.setConcurrency(payload.max);
         break;
       }
@@ -227,7 +261,16 @@ export function createWsHub({ server, processManager, scan, gizmoManager }) {
   return {
     wss,
     broadcast,
-    close: () => new Promise((resolve) => wss.close(resolve))
+    close: () =>
+      new Promise((resolve) => {
+        // Antes de cerrar, vaciamos lo que quede pendiente para no perder líneas.
+        if (logFlushTimer !== null) {
+          clearTimeout(logFlushTimer);
+          logFlushTimer = null;
+        }
+        flushLogs();
+        wss.close(resolve);
+      })
   };
 }
 
