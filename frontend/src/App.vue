@@ -7,7 +7,7 @@
  * usuario.
  *
  * El shell es una columna de altura completa (h-screen) cuya vista principal
- * es sólo la grilla de cámaras. Un menú radial flotante (botón + satélites)
+ * es sólo la grilla de proyectos. Un menú radial flotante (botón + satélites)
  * abre, de a un panel por vez, los módulos, el chat principal, el monitoreo de
  * consumo y las normativas.
  *
@@ -23,6 +23,7 @@ import CameraGrid from './components/CameraGrid.vue';
 import MainConsole from './components/MainConsole.vue';
 import RadialMenu from './components/RadialMenu.vue';
 import ModulesPanel from './components/ModulesPanel.vue';
+import TaskManagerPanel from './components/TaskManagerPanel.vue';
 import ConsumptionPanel from './components/ConsumptionPanel.vue';
 import PanelPlaceholder from './components/PanelPlaceholder.vue';
 
@@ -180,7 +181,7 @@ function handleUnfocus() {
   focusedId.value = null;
 }
 
-// Envía un prompt escrito en una tarjeta de cámara al worker de Gizmo de ESE
+// Envía un prompt escrito en una tarjeta de proyecto al worker de Gizmo de ESE
 // módulo (con sus adjuntos opcionales). El eco local del mensaje se agrega solo
 // si hay texto.
 function handleModulePrompt({ project, message, attachments }) {
@@ -227,7 +228,7 @@ function handleMainSend({ projectId, cwd, message, attachments }) {
     return;
   }
   // El asistente Gizmo usa su propio canal de chat (sesión continua). No arranca
-  // ninguna cámara. Acepta adjuntos (imágenes) igual que los módulos.
+  // ningún proyecto. Acepta adjuntos (imágenes) igual que los módulos.
   if (projectId === '__gizmo__') {
     // Eco local del mensaje del usuario con sus imágenes (el bridge no lo
     // reemite). El chat de Gizmo SÍ acepta adjuntos: el bridge los escribe a
@@ -277,7 +278,7 @@ function handleGizmoStop(projectId) {
   stopGizmo(projectId);
 }
 
-/** Cambia la IA/variante de un objetivo (cámara o chat de Gizmo). */
+/** Cambia la IA/variante de un objetivo (proyecto o chat de Gizmo). */
 function handleChangeModel({ targetId, model, variant }) {
   const ok = setModuleModel({ targetId, model, variant });
   if (!ok) {
@@ -333,7 +334,7 @@ function handleRemoveModule(moduleId) {
 /**
  * Arranca workers de Gizmo a partir de los NOMBRES de módulo elegidos en el
  * panel Módulos. El bridge los resuelve contra la ruta base y responde con
- * `gizmo:targets`; el watcher de abajo levanta las cámaras correspondientes.
+ * `gizmo:targets`; el watcher de abajo levanta los proyectos correspondientes.
  */
 function handleGizmoWorkByName(names) {
   const ok = startGizmoWorkByName(names, basePath.value);
@@ -344,7 +345,7 @@ function handleGizmoWorkByName(names) {
 
 /**
  * Carga como módulos los proyectos elegidos en "Módulos sin tareas": cada uno
- * aparece como cámara en la grilla. No arranca workers de Gizmo; la activación
+ * aparece como proyecto en la grilla. No arranca workers de Gizmo; la activación
  * del proceso es automática cuando el módulo recibe un prompt.
  */
 function handleAddModules(modules) {
@@ -374,7 +375,7 @@ function handleAddModules(modules) {
 
 // Claves normalizadas (id y nombre) de los módulos YA cargados en la grilla. El
 // panel Módulos las usa para bloquear volver a seleccionar una app que ya tiene
-// su cámara abierta, tanto en "con tareas" como en "sin tareas".
+// su proyecto abierto, tanto en "con tareas" como en "sin tareas".
 const loadedModuleKeys = computed(() =>
   loadedModules.value.flatMap((module) => [
     normalizeModuleKey(module.id),
@@ -394,7 +395,7 @@ const gizmoChatBusy = computed(() => {
 const VIRTUAL_TARGETS = ['__main__', '__gizmo__'];
 
 // Une el estado de cada worker (`gizmoModules`) con el nombre de su módulo (si
-// está cargado) para que la franja del chat muestre filas legibles. El bridge
+// está cargado) para que el gestor de tareas muestre filas legibles. El bridge
 // resuelve los workers contra las carpetas reales, así que NO filtramos por
 // módulos cargados: puede haber workers de carpetas que no están en la grilla.
 const gizmoWorkItems = computed(() =>
@@ -415,7 +416,7 @@ const gizmoWorkItems = computed(() =>
 
 // Cuando Gizmo pide trabajar módulos por nombre, el bridge los resuelve contra
 // la ruta base y emite `gizmo:targets`. Por cada objetivo NUEVO cargamos un
-// módulo, así aparecen sus cámaras y los procesos corren EN PARALELO. Nunca
+// módulo, así aparecen sus proyectos y los procesos corren EN PARALELO. Nunca
 // duplicamos un id que ya esté en la lista.
 watch(gizmoTargets, (targets) => {
   for (const target of targets) {
@@ -441,7 +442,7 @@ watch(gizmoTargets, (targets) => {
   <!-- Shell de altura completa: sin márgenes exteriores desperdiciados. El
        fondo `ice` y el degradado vienen del body; el shell queda transparente. -->
   <div class="flex h-screen flex-col overflow-hidden bg-transparent text-night">
-    <!-- Vista principal: sólo la grilla de cámaras a pantalla completa. -->
+    <!-- Vista principal: sólo la grilla de proyectos a pantalla completa. -->
     <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <CameraGrid
         :modules="loadedModules"
@@ -477,12 +478,13 @@ watch(gizmoTargets, (targets) => {
     <RadialMenu
       :open="menuOpen"
       :active-panel="activePanel"
+      :fetch-tasks="fetchGizmoTasks"
       @toggle="handleMenuToggle"
       @select-panel="handleSelectPanel"
       @close-panel="handleClosePanel"
     >
       <!-- Módulos: dos apartados. "Módulos sin tareas" escanea el html y abre
-           cámaras de los elegidos; "Módulos con tareas" arranca workers vía
+           proyectos de los elegidos; "Módulos con tareas" arranca workers vía
            `gizmo:work`. -->
       <ModulesPanel
         v-if="activePanel === 'modules'"
@@ -500,6 +502,14 @@ watch(gizmoTargets, (targets) => {
         @change-concurrency="setConcurrency"
       />
 
+      <!-- Gestor de tareas: trabajos de Gizmo en curso (un worker por módulo). -->
+      <TaskManagerPanel
+        v-else-if="activePanel === 'tasks'"
+        :work-items="gizmoWorkItems"
+        @answer="handleGizmoAnswer"
+        @stop="handleGizmoStop"
+      />
+
       <!-- Chat Principal: consola de chat. Arranca VACÍA: el primer turno lo
            dispara el primer mensaje del usuario. -->
       <MainConsole
@@ -510,7 +520,6 @@ watch(gizmoTargets, (targets) => {
         :statuses="statuses"
         :connected="connected"
         :target="chatTarget"
-        :work-items="gizmoWorkItems"
         :gizmo-modules="gizmoModules"
         :fetch-sessions="fetchSessions"
         :delete-session="deleteSession"
@@ -526,7 +535,7 @@ watch(gizmoTargets, (targets) => {
         @change-model="handleChangeModel"
       />
 
-      <!-- Consumo: monitoreo de las cámaras activas (modelo, tokens, costo). -->
+      <!-- Consumo: monitoreo de los proyectos activos (modelo, tokens, costo). -->
       <ConsumptionPanel
         v-else-if="activePanel === 'consumption'"
         :gizmo-modules="gizmoModules"

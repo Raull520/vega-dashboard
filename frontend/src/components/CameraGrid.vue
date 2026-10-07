@@ -2,13 +2,13 @@
 /**
  * CameraGrid.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: grilla central de cámaras. Muestra TODOS los módulos
+ * Responsabilidad: grilla central de proyectos. Muestra TODOS los módulos
  * cargados a la vez, cada uno en su propia tarjeta (`CameraCard`) con consola
  * y barra de comando.
  *
  * Cuando la barra lateral marca un módulo, la grilla lo trae a la vista con un
  * scroll suave. Si hay un módulo en foco, la grilla se reemplaza por esa única
- * cámara a pantalla completa. Si no hay módulos cargados, muestra un estado
+ * proyecto a pantalla completa. Si no hay módulos cargados, muestra un estado
  * vacío que invita a usar el botón "Agregar".
  */
 import { computed, watch } from 'vue';
@@ -42,12 +42,12 @@ const props = defineProps({
     type: Object,
     default: () => ({})
   },
-  // Catálogo de modelos/variantes para el selector de IA de cada cámara.
+  // Catálogo de modelos/variantes para el selector de IA de cada proyecto.
   models: {
     type: Array,
     default: () => []
   },
-  // IA configurada en gentle-ai (fallback cuando la cámara no eligió modelo).
+  // IA configurada en gentle-ai (fallback cuando el proyecto no eligió modelo).
   defaultModel: {
     type: Object,
     default: () => ({ model: '', variant: '' })
@@ -109,14 +109,13 @@ watch(
       v-else-if="modules.length === 0"
       class="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center"
     >
-      <i class="fa-solid fa-camera-retro text-4xl text-sky" aria-hidden="true"></i>
+      <i class="fa-solid fa-cube text-4xl text-sky" aria-hidden="true"></i>
       <p class="max-w-sm text-sm text-mid">
-        No hay cámaras cargadas. Presioná "Agregar" en la barra lateral para
-        elegir proyectos y verlos acá, cada uno con su consola.
+        No hay proyectos cargados. Selecciona uno en el panel de Módulos.
       </p>
     </div>
 
-    <!-- Grilla de cámaras con scroll propio. -->
+    <!-- Grilla de proyectos con scroll propio. -->
     <div
       v-else
       class="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4"

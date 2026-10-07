@@ -2,7 +2,7 @@
  * runLimiter.test.js
  * ---------------------------------------------------------------------------
  * Verifica el limitador de ejecuciones compartido: cupos, cola FIFO, la
- * POSICIÓN de cada trabajo en la cola (lo que la cámara muestra como
+ * POSICIÓN de cada trabajo en la cola (lo que el proyecto muestra como
  * "En cola #N") y el aviso `onChange` que dispara el refresco.
  *
  * Uso: `node scripts/runLimiter.test.js`

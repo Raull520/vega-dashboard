@@ -6,7 +6,7 @@
  *     y el primer turno inyecta el arranque (ruta base + regla dura de no commit).
  *  2. Un segundo mensaje de `__gizmo__` con sesión ya conocida NO reinyecta el
  *     arranque: se manda solo el texto.
- *  3. Una cámara de módulo sigue lanzando `--agent gizmo`.
+ *  3. Un proyecto de módulo sigue lanzando `--agent gizmo`.
  *
  * Usa un `spawnFn` falso (mismo patrón que fake-opencode.test.js): captura los
  * argumentos sin lanzar procesos reales. Para no consultar la API real de
@@ -74,7 +74,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 const R = createRecordingSpawn();
 const manager = new GizmoManager({ spawnFn: R.spawnFn });
 
-console.log('=== gizmo-orchestrator test: chat principal = orquestador, cámaras = gizmo ===\n');
+console.log('=== gizmo-orchestrator test: chat principal = orquestador, proyectos = gizmo ===\n');
 
 await step('primer turno __gizmo__: --agent gentle-orchestrator + contexto inyectado', async () => {
   const result = await manager.chat('__gizmo__', { cwd: BASE, message: '¿Qué hay para hacer?' });
@@ -114,7 +114,7 @@ await step('segundo turno __gizmo__ con sesión: NO reinyecta el arranque', asyn
   await flush();
 });
 
-await step('cámara de módulo: sigue usando --agent gizmo', async () => {
+await step('proyecto de módulo: sigue usando --agent gizmo', async () => {
   const result = await manager.chat('movilnet-seller', { cwd: MODULE_CWD, message: 'hola módulo' });
   assert.equal(result.ok, true, `chat falló: ${result.error}`);
   assert.equal(R.calls.length, 3);

@@ -3,7 +3,7 @@
  * ModulesPanel.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: ser el panel "Módulos" del menú radial. Reúne dos apartados:
- *  - "Módulos sin tareas": escanea la ruta base (el html) y abre cámaras de los
+ *  - "Módulos sin tareas": escanea la ruta base (el html) y abre proyectos de los
  *    módulos elegidos, sin worker de Gizmo.
  *  - "Módulos con tareas": los módulos con tareas pendientes como chips; con
  *    "Trabajar (N)" el bridge arranca un worker por cada módulo elegido.
@@ -141,7 +141,7 @@ const untaskedSelection = ref([]);
         />
       </div>
 
-      <!-- Columna derecha: módulos sin tareas (escanea el html y abre cámaras). -->
+      <!-- Columna derecha: módulos sin tareas (escanea el html y abre proyectos). -->
       <div class="min-h-0 lg:flex-1 lg:overflow-y-auto">
         <UntaskedModulesPicker
           v-if="scan"

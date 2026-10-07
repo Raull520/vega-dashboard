@@ -3,7 +3,7 @@
  * ---------------------------------------------------------------------------
  * Responsabilidad: persistir la elección de modelo/variante por OBJETIVO
  * (módulo, `__gizmo__`, etc.) en `bridge/data/module-models.json`, validada
- * contra el catálogo. Así cada cámara puede usar una IA distinta y la elección
+ * contra el catálogo. Así cada proyecto puede usar una IA distinta y la elección
  * sobrevive al reinicio del bridge.
  *
  * El archivo NO se versiona (está en `.gitignore`). Nunca guarda credenciales.

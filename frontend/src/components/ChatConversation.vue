@@ -16,14 +16,17 @@
  *
  * Si hay una pregunta pendiente (`question`) se muestra su TEXTO en un bloque
  * "Pregunta pendiente"; si trae una lista numerada, sus ítems se muestran como
- * botones (y el texto no los repite). Si no hay pregunta, la última respuesta de
- * Gizmo que termina en lista numerada también ofrece botones. Al hacer click en
- * un botón se emite `answer`.
+ * opciones seleccionables (y el texto no los repite). Si no hay pregunta, la
+ * última respuesta de Gizmo que termina en lista numerada también ofrece
+ * opciones. La opción NO se envía al hacer click: se marca como elegida y recién
+ * el botón "Enviar" emite `answer`. Una opción del tipo "otra respuesta" (por
+ * palabras clave) abre un campo de texto para escribir la propia. Tras enviar,
+ * las opciones se ocultan hasta que llegue una pregunta nueva.
  *
  * Auto-scroll al fondo cuando cambia la cantidad de mensajes.
  */
 import { computed, nextTick, ref, watch } from 'vue';
-import { extractNumberedOptions, formatMessageHtml, stripAnsi } from '../utils/messageFormat.js';
+import { extractNumberedOptions, formatMessageHtml, isFreeTextOption, stripAnsi } from '../utils/messageFormat.js';
 
 const props = defineProps({
   // Lista de entradas `{ stream, line, ts }` del objetivo actual.
@@ -43,7 +46,7 @@ const props = defineProps({
     default: false
   },
   // Pregunta pendiente del worker (si está esperando una decisión). Si trae
-  // una lista numerada, sus ítems se muestran como botones.
+  // una lista numerada, sus ítems se muestran como opciones seleccionables.
   question: {
     type: String,
     default: ''
@@ -139,15 +142,91 @@ const messageOptions = computed(() => {
   return [];
 });
 
-// Botones a mostrar: prioriza la pregunta pendiente; si no, la última respuesta.
+// Opciones a mostrar: prioriza la pregunta pendiente; si no, la última respuesta.
 const actionOptions = computed(() =>
   questionOptions.value.length >= 2 ? questionOptions.value : messageOptions.value
 );
 
-/** Envía la opción elegida como respuesta al padre. */
-function chooseOption(option) {
-  emit('answer', option);
+// Origen de las opciones: 'question' (pregunta pendiente) o 'message' (lista
+// numerada del último mensaje de Gizmo). Sirve para identificar el conjunto.
+const optionsSource = computed(() =>
+  questionOptions.value.length >= 2 ? 'question' : 'message'
+);
+
+// Identidad del conjunto de opciones actual. Se usa para ocultarlas una vez que
+// el usuario ya respondió, sin depender de que el bridge borre la pregunta.
+const optionsKey = computed(() =>
+  actionOptions.value.length >= 2
+    ? `${optionsSource.value}:${actionOptions.value.join('\u0001')}`
+    : ''
+);
+
+// Conjunto de opciones ya respondido localmente (se oculta hasta que cambie).
+const dismissedKey = ref('');
+
+// Opción elegida (índice dentro de actionOptions; -1 = ninguna).
+const selectedIndex = ref(-1);
+// Texto libre cuando la opción elegida es del tipo "otra respuesta".
+const freeText = ref('');
+
+// Opciones visibles: hay al menos dos y el usuario todavía no respondió.
+const showOptions = computed(
+  () => actionOptions.value.length >= 2 && optionsKey.value !== dismissedKey.value
+);
+
+// Texto de la opción elegida (si hay una).
+const selectedOption = computed(() =>
+  selectedIndex.value >= 0 ? actionOptions.value[selectedIndex.value] || '' : ''
+);
+
+// ¿La opción elegida pide texto libre ("otra respuesta")?
+const selectedIsFree = computed(
+  () => selectedIndex.value >= 0 && isFreeTextOption(selectedOption.value)
+);
+
+// Se puede enviar: hay una opción elegida y, si es libre, tiene texto.
+const canSend = computed(() => {
+  if (selectedIndex.value < 0) {
+    return false;
+  }
+  return selectedIsFree.value ? freeText.value.trim() !== '' : true;
+});
+
+/** Marca una opción como elegida (NO envía: el envío es explícito con Enviar). */
+function selectOption(index) {
+  selectedIndex.value = index;
+  // Solo la opción libre conserva texto propio; las demás lo descartan.
+  if (!isFreeTextOption(actionOptions.value[index] || '')) {
+    freeText.value = '';
+  }
 }
+
+/** Envía la respuesta elegida. Recién acá se emite `answer` al padre. */
+function sendAnswer() {
+  if (!canSend.value) {
+    return;
+  }
+  const answer = selectedIsFree.value ? freeText.value.trim() : selectedOption.value;
+  // Ocultamos las opciones de inmediato; el eco del mensaje lo agrega el padre.
+  dismissedKey.value = optionsKey.value;
+  emit('answer', answer);
+  selectedIndex.value = -1;
+  freeText.value = '';
+}
+
+// Al llegar una pregunta NUEVA, reiniciamos la selección y volvemos a mostrar
+// las opciones. El colapso a vacío tras responder NO reinicia nada (así las
+// opciones ya respondidas siguen ocultas).
+watch(
+  () => props.question,
+  (next, prev) => {
+    if (next && next !== prev) {
+      selectedIndex.value = -1;
+      freeText.value = '';
+      dismissedKey.value = '';
+    }
+  }
+);
 
 /** Convierte el timestamp a una hora legible HH:MM. */
 function formatTime(ts) {
@@ -257,18 +336,49 @@ watch(
       ></div>
     </div>
 
-    <!-- Opciones accionables: responden la pregunta pendiente de un toque. -->
-    <div v-if="actionOptions.length >= 2" class="mt-2 flex flex-wrap gap-1.5 border-t border-sky/40 pt-2">
-      <button
-        v-for="(option, optionIndex) in actionOptions"
-        :key="optionIndex"
-        type="button"
-        class="rounded-full border border-steel/70 bg-white px-2.5 py-1 text-left text-[11px] text-navy transition hover:border-steel hover:bg-ice"
-        :title="option"
-        @click="chooseOption(option)"
-      >
-        <span class="console-font mr-1 text-steel">{{ optionIndex + 1 }}.</span>{{ option }}
-      </button>
+    <!-- Opciones accionables: se ELIGEN (no se envían) y se confirman con Enviar. -->
+    <div v-if="showOptions" class="mt-2 border-t border-sky/40 pt-2">
+      <div class="flex flex-wrap gap-1.5">
+        <button
+          v-for="(option, optionIndex) in actionOptions"
+          :key="optionIndex"
+          type="button"
+          class="rounded-full border px-2.5 py-1 text-left text-[11px] transition"
+          :class="selectedIndex === optionIndex
+            ? 'border-navy bg-navy text-white'
+            : 'border-steel/70 bg-white text-navy hover:border-steel hover:bg-ice'"
+          :title="option"
+          :aria-pressed="selectedIndex === optionIndex"
+          @click="selectOption(optionIndex)"
+        >
+          <span
+            class="console-font mr-1"
+            :class="selectedIndex === optionIndex ? 'text-ice/80' : 'text-steel'"
+          >{{ optionIndex + 1 }}.</span>{{ option }}
+        </button>
+      </div>
+
+      <!-- Opción "otra respuesta": al elegirla, el usuario escribe la suya. -->
+      <input
+        v-if="selectedIsFree"
+        v-model="freeText"
+        type="text"
+        class="mt-1.5 w-full rounded-md border border-sky/70 bg-ice/50 px-2 py-1 text-xs text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
+        placeholder="Escribí tu respuesta…"
+        aria-label="Otra respuesta"
+        @keyup.enter="sendAnswer"
+      />
+
+      <div class="mt-1.5 flex justify-end">
+        <button
+          type="button"
+          class="rounded-md border border-navy bg-navy px-2.5 py-1 text-xs font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
+          :disabled="!canSend"
+          @click="sendAnswer"
+        >
+          Enviar
+        </button>
+      </div>
     </div>
   </div>
 </template>

@@ -3,8 +3,8 @@
  * ConsumptionPanel.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: ser el panel "Monitoreo de Consumo" del menú radial. En base
- * a las CÁMARAS ACTIVAS (los workers de Gizmo), muestra qué modelo y variante
- * usa cada una, cuántos tokens lleva usados y cuánto costó.
+ * a los PROYECTOS ACTIVOS (los workers de Gizmo), muestra qué modelo y variante
+ * usa cada uno, cuántos tokens lleva usados y cuánto costó.
  *
  * Solo lee el estado que ya difunde el bridge (`gizmo:module` → `gizmoModules`):
  * no pide nada nuevo ni expone credenciales.
@@ -17,7 +17,7 @@ const props = defineProps({
     type: Object,
     default: () => ({})
   },
-  // Módulos cargados (para mostrar el nombre legible de cada cámara).
+  // Módulos cargados (para mostrar el nombre legible de cada proyecto).
   modules: {
     type: Array,
     default: () => []
@@ -35,7 +35,7 @@ const STATE_LABELS = {
 };
 
 /**
- * Una fila por cámara activa. Excluimos `__main__` (orquestador, no usa Gizmo) y
+ * Una fila por proyecto activo. Excluimos `__main__` (orquestador, no usa Gizmo) y
  * mostramos `__gizmo__` como "Gizmo (asistente)".
  */
 const rows = computed(() => {
@@ -88,13 +88,13 @@ function formatNumber(value) {
 
     <div class="min-h-0 flex-1 overflow-y-auto p-3">
       <p v-if="rows.length === 0" class="py-8 text-center text-xs text-mid">
-        No hay cámaras activas todavía. Cargá módulos y mandales un prompt.
+        No hay proyectos activos todavía. Cargá módulos y mandales un prompt.
       </p>
 
       <table v-else class="w-full table-fixed border-collapse text-[11px]">
         <thead>
           <tr class="text-left text-sky">
-            <th class="px-1 py-1 font-medium">Cámara</th>
+            <th class="px-1 py-1 font-medium">Proyecto</th>
             <th class="w-24 px-1 py-1 font-medium">Estado</th>
             <th class="px-1 py-1 font-medium">Modelo</th>
             <th class="w-20 px-1 py-1 font-medium">Variante</th>

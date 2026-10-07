@@ -61,7 +61,7 @@ function resolveHost() {
  * escucha en `:8787`. En el build de producción el bridge sirve la interfaz en
  * el MISMO origen, así que usamos `window.location.origin` y funciona con
  * cualquier `PORT`. Está a nivel de módulo para poder ofrecer `fetchCommands()`
- * sin abrir una conexión WebSocket (los compositores de las cámaras lo usan y
+ * sin abrir una conexión WebSocket (los compositores de los proyectos lo usan y
  * no deben crear su propio socket).
  */
 function resolveHttpBase() {
@@ -125,7 +125,7 @@ export function useBridge() {
 
   // Objetivos que el bridge resolvió tras un `gizmo:work` por NOMBRE. Cada
   // entrada es `{ projectId, cwd, name, kind, hasPackageJson, hasGit }` y el
-  // frontend levanta una cámara por cada una. Reemplazamos el array en cada
+  // frontend levanta un proyecto por cada una. Reemplazamos el array en cada
   // recepción para que los watchers disparen.
   const gizmoTargets = ref([]);
 
@@ -306,15 +306,16 @@ export function useBridge() {
       case 'gizmo:module':
         // Guardamos el último estado del worker de ese módulo. El bridge no
         // reenvía el nombre; el frontend lo reconstruye desde los módulos cargados.
-        // MEZCLAMOS (no reemplazamos): los eventos que solo traen `usage` (y un
-        // `state` sin cambios) no deben borrar `question`/`summary`/`error`.
+        // MEZCLAMOS (no reemplazamos) para que un evento parcial actualice solo lo
+        // que trae. El bridge manda `question`/`summary`/`error` como `null` cuando
+        // están vacíos, así el merge limpia el valor viejo (pregunta pegada, etc.).
         if (payload.projectId) {
           gizmoModules[payload.projectId] = { ...gizmoModules[payload.projectId], ...payload };
         }
         break;
       case 'gizmo:targets':
         // Objetivos resueltos por el bridge (nombre -> carpeta real). El array
-        // se REEMPLAZA para que el watcher de App.vue levante las cámaras.
+        // se REEMPLAZA para que el watcher de App.vue levante los proyectos.
         gizmoTargets.value = Array.isArray(payload.targets) ? payload.targets : [];
         break;
       case 'error':
@@ -535,7 +536,7 @@ export function useBridge() {
     }
   }
 
-  /** Activa una cámara (reserva un lugar de concurrencia). No lanza procesos. */
+  /** Activa un proyecto (reserva un lugar de concurrencia). No lanza procesos. */
   function start(project) {
     if (!project) {
       return false;
@@ -546,7 +547,7 @@ export function useBridge() {
     });
   }
 
-  /** Desactiva una cámara y mata cualquier ejecución en curso. */
+  /** Desactiva un proyecto y mata cualquier ejecución en curso. */
   function stop(project) {
     if (!project) {
       return false;
@@ -614,7 +615,7 @@ export function useBridge() {
    * Pone a trabajar a Gizmo a partir de NOMBRES de módulo (los que el usuario
    * elige en las opciones del chat). El bridge resuelve cada nombre contra la
    * ruta base, arranca un worker en paralelo por módulo y responde con
-   * `gizmo:targets` para que el frontend levante las cámaras.
+   * `gizmo:targets` para que el frontend levante los proyectos.
    */
   function startGizmoWorkByName(names, cwd) {
     return send('gizmo:work', { names, cwd });
@@ -622,7 +623,22 @@ export function useBridge() {
 
   /** Responde una pregunta pendiente de un worker de Gizmo y continúa su sesión. */
   function answerGizmo(projectId, answer) {
-    return send('gizmo:answer', { projectId, answer });
+    const text = String(answer ?? '').trim();
+    if (!projectId || !text) {
+      return false;
+    }
+    const sent = send('gizmo:answer', { projectId, answer: text });
+    if (!sent) {
+      return false;
+    }
+    // Dejamos el eco del usuario en el historial (convención `stream: 'user'`) y
+    // quitamos la pregunta pendiente ya mismo: así el bloque "Pregunta pendiente"
+    // desaparece al enviar, sin esperar el próximo `gizmo:module`.
+    appendUserMessage(projectId, text);
+    if (gizmoModules[projectId]) {
+      gizmoModules[projectId] = { ...gizmoModules[projectId], question: null };
+    }
+    return true;
   }
 
   /** Detiene el worker de Gizmo de un módulo. */
@@ -631,7 +647,7 @@ export function useBridge() {
   }
 
   /**
-   * Cambia el modelo/variante de un objetivo (cámara o chat de Gizmo). El bridge
+   * Cambia el modelo/variante de un objetivo (proyecto o chat de Gizmo). El bridge
    * lo valida contra el catálogo y lo persiste; aplica desde el próximo turno.
    */
   function setModuleModel({ targetId, model, variant } = {}) {

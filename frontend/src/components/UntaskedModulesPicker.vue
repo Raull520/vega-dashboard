@@ -4,8 +4,8 @@
  * ---------------------------------------------------------------------------
  * Responsabilidad: ser el apartado "Módulos sin tareas" del panel Módulos.
  * Escanea la ruta base (el html de nginx) y lista los proyectos detectados para
- * que el usuario elija uno o varios y abra sus cámaras. NO arranca workers de
- * Gizmo ni busca tareas: solo carga los módulos en la grilla de cámaras.
+ * que el usuario elija uno o varios y abra sus proyectos. NO arranca workers de
+ * Gizmo ni busca tareas: solo carga los módulos en la grilla de proyectos.
  *
  * BLOQUEO DE DUPLICADOS: un proyecto ya cargado en la grilla, o ya elegido en el
  * OTRO apartado ("con tareas"), se muestra deshabilitado. La identidad es el
@@ -234,29 +234,23 @@ onMounted(refresh);
             aria-hidden="true"
           ></i>
           <span class="min-w-0 flex-1 truncate text-[11px] font-semibold">{{ project.name }}</span>
-          <span
-            class="shrink-0 rounded-full px-1.5 text-[10px]"
-            :class="project.isSelected ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
-          >
-            {{ project.kind }}
-          </span>
         </button>
       </div>
       <p v-if="decorated.length === 0" class="mt-2 px-2 py-3 text-center text-[11px] text-sky">
         Nada coincide con la búsqueda.
       </p>
 
-      <!-- Acción: abrir una cámara por cada módulo elegido. -->
+      <!-- Acción: abrir un proyecto por cada módulo elegido. -->
       <button
         type="button"
         class="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md border border-navy bg-navy px-2.5 py-1 text-[11px] font-semibold text-white transition hover:border-mid hover:bg-mid disabled:opacity-40"
         :disabled="!canAdd"
-        title="Abrir una cámara por cada módulo elegido"
-        aria-label="Abrir cámaras"
+        title="Abrir un proyecto por cada módulo elegido"
+        aria-label="Abrir proyectos"
         @click="add"
       >
-        <i class="fa-solid fa-camera" aria-hidden="true"></i>
-        Abrir ({{ selectedCount }}) cámaras
+        <i class="fa-solid fa-cube" aria-hidden="true"></i>
+        Abrir ({{ selectedCount }}) proyectos
       </button>
     </template>
   </section>

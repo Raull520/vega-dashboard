@@ -18,7 +18,7 @@
 import { computed, ref, unref } from 'vue';
 import { fetchCommands } from '../composables/useBridge.js';
 
-// Promesa compartida: evita repetir el GET /api/commands por cada cámara.
+// Promesa compartida: evita repetir el GET /api/commands por cada proyecto.
 let commandsPromise = null;
 
 /** Carga (una sola vez) la lista de comandos del bridge. Best-effort. */

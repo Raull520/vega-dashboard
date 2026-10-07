@@ -25,6 +25,7 @@
  */
 import { computed, onMounted, ref } from 'vue';
 import { normalizeModuleKey } from '../utils/moduleKey.js';
+import { taskStatusLabel, taskTypeLabel } from '../utils/taskLabels.js';
 import GizmoTokenModal from './GizmoTokenModal.vue';
 
 const props = defineProps({
@@ -374,7 +375,7 @@ onMounted(refresh);
               <span
                 v-if="env.failedTesting > 0"
                 class="flex items-center gap-1 rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-red-700"
-                :title="`${env.failedTesting} en FAILED_TESTING`"
+                :title="`${env.failedTesting} en prueba fallida`"
               >
                 <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
                 {{ env.failedTesting }}
@@ -416,7 +417,7 @@ onMounted(refresh);
                   v-if="mod.failedTesting > 0"
                   class="flex items-center gap-1 text-[10px]"
                   :class="mod.isSelected ? 'text-white' : 'text-red-700'"
-                  :title="`${mod.failedTesting} en FAILED_TESTING`"
+                  :title="`${mod.failedTesting} en prueba fallida`"
                 >
                   <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
                   {{ mod.failedTesting }}
@@ -444,10 +445,10 @@ onMounted(refresh);
                           class="inline-block rounded border px-1 py-0.5 text-[9px] font-semibold"
                           :class="statusClass(task.status)"
                         >
-                          {{ task.status || '—' }}
+                          {{ taskStatusLabel(task.status) }}
                         </span>
                       </td>
-                      <td class="px-1 py-0.5 text-mid" :title="task.issueType || ''">{{ task.issueType || '—' }}</td>
+                      <td class="px-1 py-0.5 text-mid" :title="task.issueType || ''">{{ taskTypeLabel(task.issueType) }}</td>
                       <td class="px-1 py-0.5 text-night">
                         <span class="block truncate" :title="task.email">{{ task.email || '—' }}</span>
                       </td>

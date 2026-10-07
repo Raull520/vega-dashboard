@@ -154,7 +154,7 @@ function confirm() {
           <span class="flex min-w-0 flex-1 flex-col">
             <span class="truncate text-xs font-medium text-night">{{ project.name }}</span>
             <span class="console-font truncate text-[10px] text-steel" :title="project.path">
-              {{ project.kind }} — {{ project.path }}
+              {{ project.path }}
             </span>
           </span>
         </label>

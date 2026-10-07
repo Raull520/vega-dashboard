@@ -2,13 +2,13 @@
 /**
  * ModelPicker.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: selector de IA (modelo) y variante para una consola (cámara
+ * Responsabilidad: selector de IA (modelo) y variante para una consola (proyecto
  * o chat principal). Como el catálogo tiene miles de modelos, se busca por
  * texto y se muestran solo las coincidencias.
  *
  * El panel se monta con `Teleport` al `body` y con posición calculada a partir
  * del botón: así no lo recorta el `overflow-hidden` de las tarjetas y funciona
- * igual en cámaras angostas.
+ * igual en tarjetas angostas.
  *
  * No conoce el bridge: recibe la lista `models` y emite `change` con la elección
  * `{ model, variant }` (un `model` vacío = volver al default del agente).

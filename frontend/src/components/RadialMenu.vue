@@ -4,7 +4,7 @@
  * ---------------------------------------------------------------------------
  * Responsabilidad: ser el botón flotante principal del dashboard y su menú.
  * El botón central (avatar de Gizmo) se puede arrastrar; al soltarlo sin
- * arrastrar despliega una fila horizontal de cuatro funciones satélite hacia el
+ * arrastrar despliega una fila horizontal de satélites hacia el
  * interior de la pantalla, y mantiene activo un solo panel a la vez.
  *
  * Reutiliza la matemática de arrastre/pegado que tenía GizmoAssistant.vue
@@ -25,6 +25,12 @@ const props = defineProps({
   // Id del panel activo ('modules' | 'chat' | 'consumption' | 'norms' | null).
   activePanel: {
     type: String,
+    default: null
+  },
+  // Función que consulta el resumen de tareas de Gizmo (para la insignia y los
+  // avisos de tareas nuevas). Si no se pasa, esas funciones quedan apagadas.
+  fetchTasks: {
+    type: Function,
     default: null
   }
 });
@@ -48,13 +54,29 @@ const SAT_MARGIN = 8;
 // los botones, sin el hueco grande que dejaba el abanico anterior.
 const PANEL_GAP = 12;
 
-// Definición de los cuatro satélites: id, etiqueta en español e icono.
+// Definición de los satélites: id, etiqueta en español e icono.
 const PANELS = [
   { id: 'modules', label: 'Módulos', icon: 'fa-cubes' },
+  { id: 'tasks', label: 'Gestor de tareas', icon: 'fa-list-check' },
   { id: 'chat', label: 'Chat Principal', icon: 'fa-comments' },
   { id: 'consumption', label: 'Monitoreo de Consumo', icon: 'fa-gauge-high' },
   { id: 'norms', label: 'Normativas', icon: 'fa-scroll' }
 ];
+
+// Cadencia del sondeo de tareas: 5 minutos por defecto, ajustable con
+// localStorage['vega:taskPollMs'] (en milisegundos; mínimo 1 s).
+const TASK_POLL_MS = (() => {
+  try {
+    const raw = Number(localStorage.getItem('vega:taskPollMs'));
+    return Number.isFinite(raw) && raw >= 1000 ? raw : 5 * 60 * 1000;
+  } catch {
+    return 5 * 60 * 1000;
+  }
+})();
+// Cuánto dura cada aviso (globo de cómic) antes de irse solo.
+const TOAST_MS = 5000;
+// Máximo de avisos apilados a la vez.
+const MAX_TOASTS = 4;
 
 /** Posición por defecto: esquina inferior derecha de la ventana. */
 function defaultPos() {
@@ -105,6 +127,17 @@ function readViewport() {
 const pos = ref(clampPos(loadPos()));
 // Tamaño de la ventana; se actualiza al redimensionar y alimenta el menú.
 const viewport = ref(readViewport());
+
+// Resumen de tareas para la insignia: total (suma de DEMO+APP) y cuántas están
+// en FAILED_TESTING (define el color: rojo solo si hay alguna fallada).
+const taskSummary = ref(null);
+// Avisos efímeros de tareas nuevas/devueltas (solo estéticos, no interactivos).
+const toasts = ref([]);
+// Índice de tareas visto en el último sondeo (clave `ENTORNO|id`), para detectar
+// novedades. `null` = todavía no hay línea base.
+let taskIndex = null;
+let pollTimer = null;
+const toastTimers = new Set();
 
 // Estado interno del arrastre (no reactivo).
 let dragState = null;
@@ -250,6 +283,130 @@ function onSatelliteClick(id) {
   }
 }
 
+/**
+ * Indexa las tareas por `ENTORNO|id` para comparar entre sondeos. Guarda el
+ * estado y el módulo (para armar el texto del aviso).
+ */
+function buildTaskIndex(environments) {
+  const index = new Map();
+  for (const environment of environments || []) {
+    if (!environment?.ok) {
+      continue;
+    }
+    for (const module of environment.modules || []) {
+      for (const task of module.tasks || []) {
+        if (task?.id === null || task?.id === undefined) {
+          continue;
+        }
+        index.set(`${environment.name}|${task.id}`, {
+          status: task.status || '',
+          env: environment.name,
+          module: module.name
+        });
+      }
+    }
+  }
+  return index;
+}
+
+/** Avisos a mostrar cuando aparece una tarea nueva o vuelve una devuelta. */
+function diffTasks(previous, next) {
+  const messages = [];
+  for (const [key, info] of next) {
+    const before = previous.get(key);
+    const returned =
+      info.status === 'FAILED_TESTING' && (!before || before.status !== 'FAILED_TESTING');
+    if (returned) {
+      messages.push(`Tarea devuelta en ${info.env}: ${info.module}`);
+    } else if (!before) {
+      messages.push(`Tarea nueva en ${info.env}: ${info.module}`);
+    }
+  }
+  // Sin repetir el mismo texto (varias tareas nuevas del mismo módulo).
+  return [...new Set(messages)];
+}
+
+/** Quita un aviso por id (al vencer su tiempo). */
+function dismissToast(id) {
+  toasts.value = toasts.value.filter((toast) => toast.id !== id);
+}
+
+/** Apila avisos efímeros; cada uno se va solo a los TOAST_MS. */
+function pushToasts(messages) {
+  if (!messages || messages.length === 0) {
+    return;
+  }
+  const now = Date.now();
+  const added = messages.slice(0, MAX_TOASTS).map((text, index) => ({
+    id: `${now}-${index}`,
+    text
+  }));
+  toasts.value = [...toasts.value, ...added].slice(-MAX_TOASTS);
+  for (const toast of added) {
+    const timer = setTimeout(() => {
+      toastTimers.delete(timer);
+      dismissToast(toast.id);
+    }, TOAST_MS);
+    toastTimers.add(timer);
+  }
+}
+
+/**
+ * Consulta las tareas, actualiza la insignia y avisa si hay novedades. El primer
+ * sondeo solo fija la línea base: no avisa de lo que ya existía.
+ */
+async function refreshTasks() {
+  if (typeof props.fetchTasks !== 'function') {
+    return;
+  }
+  let res;
+  try {
+    res = await props.fetchTasks();
+  } catch {
+    return;
+  }
+  if (!res?.ok) {
+    return;
+  }
+  const index = buildTaskIndex(res.environments);
+  if (taskIndex) {
+    pushToasts(diffTasks(taskIndex, index));
+  }
+  taskIndex = index;
+  taskSummary.value = {
+    total: Number(res.total) || 0,
+    failedTesting: Number(res.failedTesting) || 0
+  };
+}
+
+// Posición de los avisos: pegados al botón, del lado hacia adentro de la
+// pantalla. Si el botón está en la mitad inferior, la pila crece hacia arriba
+// (y al revés); el aviso más nuevo queda siempre pegado al botón.
+const toastAnchor = computed(() => {
+  const vp = viewport.value;
+  const width = 240;
+  const onRight = pos.value.x + BUTTON_SIZE / 2 > vp.w / 2;
+  const onBottom = pos.value.y + BUTTON_SIZE / 2 > vp.h / 2;
+  const style = {
+    width: `${width}px`,
+    left: onRight
+      ? `${Math.max(pos.value.x - width - 10, 8)}px`
+      : `${Math.min(pos.value.x + BUTTON_SIZE + 10, vp.w - width - 8)}px`
+  };
+  if (onBottom) {
+    style.bottom = `${Math.max(vp.h - pos.value.y + 10, 8)}px`;
+  } else {
+    style.top = `${pos.value.y + BUTTON_SIZE + 10}px`;
+  }
+  return {
+    style,
+    // La colita apunta al botón: si los globos van a la izquierda, va a la
+    // derecha del globo (y al revés).
+    tailSide: onRight ? 'right' : 'left',
+    stackClass: onBottom ? 'flex-col' : 'flex-col-reverse'
+  };
+});
+
 /** Reacota el botón, los satélites y el panel al redimensionar la ventana. */
 function onResize() {
   viewport.value = readViewport();
@@ -258,10 +415,22 @@ function onResize() {
 
 onMounted(() => {
   window.addEventListener('resize', onResize);
+  if (typeof props.fetchTasks === 'function') {
+    refreshTasks();
+    pollTimer = setInterval(refreshTasks, TASK_POLL_MS);
+  }
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize);
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  for (const timer of toastTimers) {
+    clearTimeout(timer);
+  }
+  toastTimers.clear();
 });
 </script>
 
@@ -326,8 +495,8 @@ onBeforeUnmount(() => {
     <i class="fa-solid" :class="sat.icon" aria-hidden="true"></i>
   </button>
 
-  <!-- Botón principal arrastrable con el avatar de Gizmo. Sin badge, sin estado
-       de conexión y sin error: eso vive sólo dentro del panel Módulos. -->
+  <!-- Botón principal arrastrable con el avatar de Gizmo. La insignia muestra el
+       total de tareas pendientes; el detalle vive dentro del panel Módulos. -->
   <button
     type="button"
     class="fixed z-[100] flex h-16 w-16 touch-none select-none items-center justify-center rounded-full border border-sky/70 bg-white shadow-lg transition hover:bg-ice active:scale-[0.97]"
@@ -341,6 +510,41 @@ onBeforeUnmount(() => {
     @pointercancel="onPointerCancel"
   >
     <img src="/gizmo.png" alt="Gizmo" class="h-11 w-11 object-contain" draggable="false" />
+    <!-- Insignia con el total de tareas pendientes (DEMO + APP). Roja solo si
+         hay alguna en FAILED_TESTING. -->
+    <span
+      v-if="taskSummary?.total > 0"
+      class="pointer-events-none absolute -right-1 -top-1 flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold text-white"
+      :class="taskSummary?.failedTesting > 0 ? 'bg-red-600' : 'bg-navy'"
+    >
+      {{ taskSummary.total }}
+    </span>
   </button>
+
+  <!-- Avisos efímeros de tareas (globo de cómic): no interactivos; se van solos. -->
+  <div
+    v-if="toasts.length > 0"
+    class="pointer-events-none fixed z-[110] flex gap-1.5"
+    :class="toastAnchor.stackClass"
+    :style="toastAnchor.style"
+    aria-live="polite"
+  >
+    <div
+      v-for="toast in toasts"
+      :key="toast.id"
+      class="relative flex items-center gap-2 rounded-2xl border border-sky/60 bg-white px-3 py-1.5 shadow-lg"
+    >
+      <!-- Colita del globo apuntando al botón. -->
+      <span
+        class="absolute top-1/2 h-0 w-0 -translate-y-1/2 border-y-[6px] border-y-transparent"
+        :class="toastAnchor.tailSide === 'left'
+          ? '-left-2 border-r-[8px] border-r-white'
+          : '-right-2 border-l-[8px] border-l-white'"
+        aria-hidden="true"
+      ></span>
+      <img src="/gizmo.png" alt="" class="h-5 w-5 shrink-0 object-contain" draggable="false" />
+      <span class="text-[11px] font-medium text-night">{{ toast.text }}</span>
+    </div>
+  </div>
   </Teleport>
 </template>

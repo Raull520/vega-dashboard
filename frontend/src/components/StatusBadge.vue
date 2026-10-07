@@ -42,7 +42,7 @@ const LABELS = {
 // Icono de Font Awesome por estado.
 const ICONS = {
   idle: 'fa-power-off',
-  active: 'fa-video',
+  active: 'fa-cube',
   'gentle-running': 'fa-robot',
   error: 'fa-triangle-exclamation',
   stopped: 'fa-circle-stop'
@@ -51,10 +51,10 @@ const ICONS = {
 // Descripción corta (tooltip) que explica cada estado.
 const TOOLTIPS = {
   idle: 'Inactivo: el proyecto no está activado.',
-  active: 'Activo: la cámara está reservada y lista para recibir instrucciones.',
+  active: 'Activo: el proyecto está reservado y listo para recibir instrucciones.',
   'gentle-running': 'Gentle-ai en ejecución: hay un proceso trabajando ahora.',
   error: 'Error: la última ejecución falló.',
-  stopped: 'Detenido: la cámara se desactivó.'
+  stopped: 'Detenido: el proyecto se desactivó.'
 };
 
 const classes = computed(() => STYLES[props.status] || STYLES.idle);

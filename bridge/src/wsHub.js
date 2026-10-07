@@ -94,7 +94,7 @@ export function createWsHub({ server, processManager, scan, gizmoManager, isOrig
   if (gizmoManager) {
     gizmoManager.on('module', (payload) => broadcast('gizmo:module', payload));
     gizmoManager.on('log', (payload) => queueLog(payload));
-    // Targets resueltos: el frontend levanta una cámara por módulo.
+    // Targets resueltos: el frontend levanta un proyecto por módulo.
     gizmoManager.on('targets', (payload) => broadcast('gizmo:targets', payload));
   }
 
@@ -111,7 +111,7 @@ export function createWsHub({ server, processManager, scan, gizmoManager, isOrig
     const { type, payload = {} } = message || {};
 
     switch (type) {
-      // Activa una cámara (reserva un lugar). No lanza ningún proceso.
+      // Activa un proyecto (reserva un lugar). No lanza ningún proceso.
       case 'process:start': {
         const result = processManager.activate(payload);
         if (!result.ok) {
@@ -119,7 +119,7 @@ export function createWsHub({ server, processManager, scan, gizmoManager, isOrig
         }
         break;
       }
-      // Desactiva una cámara y mata cualquier ejecución en curso.
+      // Desactiva un proyecto y mata cualquier ejecución en curso.
       case 'process:stop': {
         const result = processManager.deactivate(payload.projectId);
         if (!result.ok) {
@@ -214,7 +214,7 @@ export function createWsHub({ server, processManager, scan, gizmoManager, isOrig
         }
         break;
       }
-      // Cambia el modelo/variante de un objetivo (cámara o chat).
+      // Cambia el modelo/variante de un objetivo (proyecto o chat).
       case 'gizmo:setModel': {
         if (!gizmoManager) {
           safeSend(socket, 'error', { message: 'Gizmo is not available on the bridge' });

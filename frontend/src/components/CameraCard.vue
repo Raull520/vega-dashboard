@@ -2,7 +2,7 @@
 /**
  * CameraCard.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: representar UNA cámara (un módulo cargado) dentro de la
+ * Responsabilidad: representar UN proyecto (un módulo cargado) dentro de la
  * grilla central. Muestra su consumo de tokens, su conversación en vivo
  * (burbujas estilo WhatsApp, igual que el chat de Gizmo) y una barra de
  * comando para enviarle instrucciones a su worker de Gizmo.
@@ -16,7 +16,7 @@
  * está `working`/`queued` mostramos un aviso y bloqueamos el compositor para no
  * encolar un turno condenado.
  *
- * No hay iframe ni botón de encendido/apagado: la cámara queda disponible de
+ * No hay iframe ni botón de encendido/apagado: el proyecto queda disponible de
  * forma automática. El iframe se quitó a propósito: las apps de nginx
  * comparten origen y localStorage, por lo que embeberlas pisaba las sesiones.
  */
@@ -42,7 +42,7 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
-  // Indica si esta cámara está en modo "foco" (se muestra sola a pantalla).
+  // Indica si este proyecto está en modo "foco" (se muestra solo a pantalla).
   focused: {
     type: Boolean,
     default: false
@@ -57,7 +57,7 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
-  // IA configurada en gentle-ai (fallback si esta cámara no eligió modelo).
+  // IA configurada en gentle-ai (fallback si este proyecto no eligió modelo).
   defaultModel: {
     type: Object,
     default: () => ({ model: '', variant: '' })
@@ -166,7 +166,7 @@ function handleAnswer(answer) {
   emit('answer', { projectId: props.module.id, answer });
 }
 
-// Cambia la IA/variante de esta cámara hacia el padre (que habla con el bridge).
+// Cambia la IA/variante de este proyecto hacia el padre (que habla con el bridge).
 function handleModelChange({ model, variant }) {
   emit('change-model', { targetId: props.module.id, model, variant });
 }
@@ -177,10 +177,10 @@ function handleModelChange({ model, variant }) {
     class="flex h-full min-h-[260px] flex-col overflow-hidden rounded-xl border bg-white shadow-sm transition"
     :class="highlighted ? 'border-steel ring-2 ring-steel/60' : 'border-sky/60'"
   >
-    <!-- Cabecera: nombre, tipo, consumo de tokens y acciones de la cámara. -->
+    <!-- Cabecera: nombre, tipo, consumo de tokens y acciones del proyecto. -->
     <header class="flex shrink-0 items-center justify-between gap-2 border-b border-sky/50 px-3 py-2">
       <div class="flex min-w-0 items-center gap-2">
-        <i class="fa-solid fa-video text-sm text-steel" aria-hidden="true"></i>
+        <i class="fa-solid fa-cube text-sm text-steel" aria-hidden="true"></i>
         <div class="flex min-w-0 flex-col">
           <h3 class="truncate text-sm font-semibold text-night" :title="module.path">{{ module.name }}</h3>
           <!-- Selector de IA + variante de esta consola. -->
@@ -194,9 +194,6 @@ function handleModelChange({ model, variant }) {
         </div>
       </div>
       <div class="flex min-w-0 shrink-0 items-center gap-2">
-        <span class="console-font hidden truncate text-[10px] text-steel sm:inline" :title="module.kind">
-          {{ module.kind }}
-        </span>
         <!-- Consumo de tokens: solo números (tokens · % de contexto · costo). -->
         <span
           v-if="usage && usage.tokens > 0"

@@ -220,7 +220,7 @@ await step('cola: el límite ya no rechaza; la 2ª ejecución espera cupo y arra
   assert.equal(real2.ok, true, 'no se rechaza por cupo: queda en cola');
   assert.equal(real2.queued, true);
   assert.equal(B.calls.length, 2, 'real-2 todavía no lanzó su proceso');
-  assert.equal(pmB.activeCount(), 2, 'ambas cámaras quedan visibles en la grilla');
+  assert.equal(pmB.activeCount(), 2, 'ambos proyectos quedan visibles en la grilla');
 
   // Al terminar real-1, real-2 arranca SOLO (liberación de cupo + FIFO).
   B.calls[0].child.emit('exit', 0, null);

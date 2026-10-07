@@ -222,13 +222,13 @@ export const GIZMO_STATE = Object.freeze({
 
 // Objetivo virtual del chat PRINCIPAL de Vega. Es el único objetivo que corre
 // como orquestador (`gentle-orchestrator`) con el contexto de Gizmo inyectado en
-// el primer turno de cada sesión. Las cámaras de módulo siguen usando el agente
+// el primer turno de cada sesión. Los proyectos de módulo siguen usando el agente
 // `gizmo` sin cambios.
 export const MAIN_CHAT_TARGET = '__gizmo__';
 
 /**
  * Resuelve el agente de un chat según el objetivo: el orquestador de Gentle-ai
- * para el chat principal (`__gizmo__`) y `gizmo` para los módulos/cámaras.
+ * para el chat principal (`__gizmo__`) y `gizmo` para los módulos.
  * Se puede sobreescribir con `VEGA_MAIN_CHAT_AGENT` / `VEGA_GIZMO_AGENT`.
  */
 function resolveChatAgent(targetId) {
@@ -309,7 +309,7 @@ export class GizmoManager extends EventEmitter {
    *   los argumentos sin lanzar procesos de verdad.
    * @param {object} [options.limiter] Limitador de ejecuciones COMPARTIDO con el
    *   ProcessManager: gatea los turnos de Gizmo con el mismo presupuesto de
-   *   procesos que las cámaras. Si no se inyecta uno, creamos uno SIN límite
+   *   procesos que los proyectos. Si no se inyecta uno, creamos uno SIN límite
    *   (comportamiento previo), para no gatear de más en usos aislados/tests.
    */
   constructor({ spawnFn = spawnCommand, limiter = null } = {}) {
@@ -346,7 +346,7 @@ export class GizmoManager extends EventEmitter {
 
     // Cuando la cola compartida avanza (un cupo se libera o cambia el límite),
     // refrescamos la POSICIÓN en cola de los workers que siguen esperando, así
-    // la cámara muestra "En cola #1", "#2", ... siempre al día.
+    // el proyecto muestra "En cola #1", "#2", ... siempre al día.
     if (typeof this.limiter.onChange === 'function') {
       this.limiter.onChange(() => this.#refreshQueuePositions());
     }
@@ -652,7 +652,7 @@ export class GizmoManager extends EventEmitter {
   }
 
   /**
-   * Cambia el modelo/variante de un objetivo (cámara o chat). Persiste la
+   * Cambia el modelo/variante de un objetivo (proyecto o chat). Persiste la
    * elección y, si el worker existe, la aplica desde el próximo turno. El modelo
    * se valida contra el catálogo; un `model` vacío vuelve al default del agente.
    */
@@ -772,7 +772,7 @@ export class GizmoManager extends EventEmitter {
    * Arranca workers a partir de NOMBRES de módulo (los que el usuario elige en
    * las opciones del chat). Resuelve cada nombre contra la ruta base, avisa por
    * el chat qué arrancó y qué no encontró, y emite `targets` para que el
-   * frontend levante las cámaras correspondientes.
+   * frontend levante los proyectos correspondientes.
    *
    * @param {string[]} names
    * @param {string} basePath
@@ -808,12 +808,18 @@ export class GizmoManager extends EventEmitter {
       this.#emitSystemTo(chatId, `No encontré carpeta para: ${missing.join(', ')}. No los arranco.`);
     }
     if (targetsWithTasks.length > 0) {
-      // Avisamos al frontend qué módulos se resolvieron, así muestra sus cámaras.
+      // Avisamos al frontend qué módulos se resolvieron, así muestra sus proyectos.
       this.emit('targets', { targets });
       this.#emitSystemTo(
         chatId,
         `Arrancando ${targetsWithTasks.length} worker(s): ${targetsWithTasks
-          .map((target) => target.name)
+          .map((target) => {
+            const ids = (target.tasks || [])
+              .map((task) => (task?.id ? `#${task.id}` : null))
+              .filter(Boolean)
+              .join(', ');
+            return ids ? `${target.name} (${ids})` : target.name;
+          })
           .join(', ')}.`
       );
       this.start(targetsWithTasks);
@@ -951,7 +957,7 @@ export class GizmoManager extends EventEmitter {
 
   /**
    * Payload base de un evento `module`, con el modelo y la variante del agente
-   * Gizmo para que la cámara muestre qué motor usa esa consola. Los campos
+   * Gizmo para que el proyecto muestre qué motor usa esa consola. Los campos
    * vacíos se omiten (el frontend oculta el dato si no lo conoce).
    */
   #modulePayload(worker, extra = {}) {
@@ -961,8 +967,14 @@ export class GizmoManager extends EventEmitter {
       model: worker.model || undefined,
       variant: worker.variant || undefined,
       // Posición 1-based en la cola FIFO COMPARTIDA: solo si el worker espera
-      // cupo (`pending`). Las cámaras la muestran como "En cola #N".
+      // cupo (`pending`). Los proyectos la muestran como "En cola #N".
       queuePosition: worker.pending?.position?.() || undefined,
+      // Estos tres van SIEMPRE (null si están vacíos) para que el frontend pueda
+      // limpiarlos: si se omitieran, el merge del cliente conservaría el valor
+      // viejo y una pregunta/resumen/error quedaría pegado en el proyecto.
+      question: worker.question || null,
+      summary: worker.summary || null,
+      error: worker.error || null,
       ...extra
     };
   }
@@ -997,7 +1009,7 @@ export class GizmoManager extends EventEmitter {
 
   /**
    * Lanza un turno de `opencode run` para el worker, sujeto al limitador de
-   * cupos COMPARTIDO con las cámaras.
+   * cupos COMPARTIDO con los proyectos.
    *
    * Si hay cupo, el turno arranca ya y el worker pasa a `working`. Si NO hay
    * cupo, el worker PERMANECE en `queued` (no pasa a `working` hasta que le toque
@@ -1024,6 +1036,7 @@ export class GizmoManager extends EventEmitter {
       released: false
     };
     worker.question = null;
+    worker.summary = null;
     worker.error = null;
 
     // Armamos los argumentos. IMPORTANTE (orden): `--file` es un array "greedy"
@@ -1239,7 +1252,7 @@ export class GizmoManager extends EventEmitter {
 
     // Uso de tokens y costo: opencode los reporta en cada `step_finish`
     // (`part.tokens.total` es el contexto del paso y `part.cost` el costo del
-    // paso). Los acumulamos para mostrarlos en la cámara.
+    // paso). Los acumulamos para mostrarlos en el proyecto.
     if (event.type === 'step_finish' && event.part) {
       this.#updateUsage(worker, event.part);
     }
@@ -1380,8 +1393,7 @@ export class GizmoManager extends EventEmitter {
       worker.status = GIZMO_STATE.DONE;
     }
     this.emit('module', this.#modulePayload(worker, {
-      sessionId: worker.sessionId || undefined,
-      error: worker.error || undefined
+      sessionId: worker.sessionId || undefined
     }));
   }
 

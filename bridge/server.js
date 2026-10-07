@@ -92,11 +92,11 @@ app.use(express.json({ limit: '1mb' }));
 
 const server = http.createServer(app);
 
-// Limitador COMPARTIDO: un único presupuesto de procesos para las cámaras y los
+// Limitador COMPARTIDO: un único presupuesto de procesos para los proyectos y los
 // turnos de Gizmo, así el total de `opencode` corriendo nunca se desborda.
 const runLimiter = createRunLimiter({ max: DEFAULT_MAX_CONCURRENCY });
 
-// El ProcessManager es el dueño de las cámaras y de los procesos hijos. Le
+// El ProcessManager es el dueño de los proyectos y de los procesos hijos. Le
 // inyectamos el limitador compartido (solo visibilidad al activar; el cupo se
 // pide al ejecutar).
 const processManager = new ProcessManager({

@@ -7,7 +7,7 @@
  * lista y agregar nuevos módulos desde el selector.
  *
  * Es una columna de altura completa con scroll interno. Cada item muestra el
- * nombre, su tipo (`kind`) y un punto de estado.
+ * nombre y un punto de estado.
  */
 const props = defineProps({
   modules: {
@@ -147,7 +147,6 @@ function statusOf(module) {
               ></span>
               <span class="flex min-w-0 flex-1 flex-col">
                 <span class="truncate text-xs font-medium text-night">{{ module.name }}</span>
-                <span class="console-font truncate text-[10px] text-steel">{{ module.kind }}</span>
               </span>
               <span
                 class="h-2 w-2 shrink-0 rounded-full"

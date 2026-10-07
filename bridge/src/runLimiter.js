@@ -2,10 +2,10 @@
  * runLimiter.js
  * ---------------------------------------------------------------------------
  * Responsabilidad: limitar cuántas ejecuciones de `opencode` corren a la vez,
- * como un presupuesto de cupos COMPARTIDO entre las cámaras y los workers de
+ * como un presupuesto de cupos COMPARTIDO entre los proyectos y los workers de
  * Gizmo.
  *
- * Es deliberadamente GENÉRICO: no sabe nada de cámaras, workers ni procesos.
+ * Es deliberadamente GENÉRICO: no sabe nada de proyectos, workers ni procesos.
  * Solo administra cupos y ejecuta callbacks de arranque en orden FIFO. Cada
  * manager decide QUÉ lanzar; el limitador decide CUÁNDO.
  *

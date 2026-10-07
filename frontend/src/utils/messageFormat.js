@@ -227,3 +227,15 @@ export function extractNumberedOptions(text, { trailingOnly = false } = {}) {
 
   return options.length >= 2 ? options : [];
 }
+
+/**
+ * ¿La opción es del tipo "otra respuesta"? Esas NO se envían como texto literal:
+ * al seleccionarlas, el usuario escribe su propia respuesta. La detección es por
+ * palabras clave: "otra/otro" al principio, o "indicame/indicá", "especificá/
+ * especifica", "escribí/escribi" o "personalizado/a" en cualquier parte. Ojo:
+ * "Pasar a otra tarea" NO matchea (no empieza con "otra" ni trae esas palabras).
+ */
+export function isFreeTextOption(text) {
+  const value = String(text ?? '').trim();
+  return /^(otra|otro)\b|\b(indic[aá]me|especific[aá]|escrib[ií]|personalizad[oa])\b/i.test(value);
+}

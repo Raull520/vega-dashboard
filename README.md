@@ -77,8 +77,8 @@ La salida queda en `frontend/dist/`.
    **Ruta base** y hacé clic en **Escanear / Cargar**.
 2. Se abre el **selector de módulos** con los proyectos detectados. Buscá por
    nombre, marcá los que quieras cargar y hacé clic en **Cargar N módulos**.
-3. Cada módulo cargado aparece como una **cámara** en la **grilla central**, con
-   su nombre, su `kind`, su **consumo de tokens/costo** (solo números), su
+3. Cada módulo cargado aparece como un **proyecto** en la **grilla central**, con
+   su nombre, su **consumo de tokens/costo** (solo números), su
    **conversación en vivo** (formato chat, igual que el chat de Gizmo) y su barra
    de comando **con adjuntos**. La
    **barra lateral izquierda** lista todos los módulos: al hacer clic en uno, la
@@ -109,10 +109,10 @@ La salida queda en `frontend/dist/`.
    defecto en base a las tareas**: los módulos con tareas pendientes como **chips
    seleccionables**. Elegí uno o varios y presioná **Trabajar (N)**; el bridge
    matchea esos nombres con las carpetas reales de tu ruta base y lanza **un
-   worker por módulo, en paralelo y en segundo plano**, con **una cámara por
+   worker por módulo, en paralelo y en segundo plano**, con **un proyecto por
    módulo** en la grilla. Gizmo además **resume las tareas** en la conversación.
-   Cuando un worker necesita una decisión, la pregunta aparece en la franja del
-   chat y se responde ahí.
+   Cuando un worker necesita una decisión, la pregunta aparece en el panel
+   **Gestor de tareas** (su propio botón en el menú radial) y se responde ahí.
 
 ### Detección de proyectos
 
@@ -136,7 +136,7 @@ excepción semántica para el estado **Error**. La única zona que permanece osc
 son las **consolas** (`night` con texto `ice`), para leer mejor los logs
 monoespaciados. El layout es de altura completa: header compacto arriba, barra
 lateral de módulos a la izquierda (colapsable a un riel angosto), la **grilla de
-cámaras** al centro (una tarjeta por módulo cargado, cada una con su consola
+proyectos** al centro (una tarjeta por módulo cargado, cada una con su consola
 oscura y su barra de comando) y la consola principal plegable anclada al pie. La
 grilla se ordena de forma **balanceada según la cantidad** de módulos: con 4
 módulos forma una **cruz 2x2** que ocupa el espacio disponible, y la consola de
@@ -174,7 +174,7 @@ segundo plano.
 En resumen: el navegador envía un prompt por WebSocket; el bridge lo enruta al
 `processManager`, que lanza `opencode run` (modo **no interactivo**, nunca la
 TUI) en la carpeta del proyecto; la salida vuelve línea por línea y se muestra
-en la **consola de la cámara** de ese módulo.
+en la **consola del proyecto** de ese módulo.
 
 ## Contrato
 
@@ -262,7 +262,7 @@ orquestador + contexto de Gizmo).
 - El chat **Principal** (`__gizmo__`) no pasa por `processManager`: lo atiende
   `gizmoManager.chat`, que corre el agente `gentle-orchestrator` (con el contexto
   de Gizmo inyectado en el primer turno de cada sesión) y continúa la misma
-  sesión con `--session <id>`. Las cámaras de módulo siguen usando el agente
+  sesión con `--session <id>`. Los proyectos de módulo siguen usando el agente
   `gizmo`. Sus respuestas llegan con `projectId: '__gizmo__'` y stream `gizmo`.
 - La salida se emite línea por línea. Toda línea que mencione `gentle-ai` se
   emite con `stream: "gentle"` y pone el proyecto en `gentle-running`.

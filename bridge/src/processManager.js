@@ -1,11 +1,11 @@
 /**
  * processManager.js
  * ---------------------------------------------------------------------------
- * Responsabilidad: administrar el ciclo de vida de las "cámaras" (proyectos
- * activados) y de las ejecuciones de `opencode run`.
+ * Responsabilidad: administrar el ciclo de vida de los proyectos activados y
+ * de las ejecuciones de `opencode run`.
  *
  * Dos conceptos distintos, fáciles de confundir:
- *  - Cámara ACTIVADA/VISIBLE: el proyecto está cargado y visible en la grilla.
+ *  - Proyecto ACTIVADO/VISIBLE: está cargado y visible en la grilla.
  *    NO consume ningún cupo de ejecución. Se activa con `process:start`.
  *  - Ejecución (run): un proceso hijo `opencode run` lanzado por un prompt.
  *    Se dispara con `agent:prompt` y consume un cupo del limitador compartido.
@@ -76,7 +76,7 @@ export class ProcessManager extends EventEmitter {
     // un limitador compartido con otro `max`).
     this.maxConcurrency = this.limiter.max;
     /**
-     * Mapa projectId -> cámara.
+     * Mapa projectId -> proyecto.
      * @type {Map<string, {
      *   cwd: string,
      *   status: string,
@@ -99,7 +99,7 @@ export class ProcessManager extends EventEmitter {
     this.cameras = new Map();
   }
 
-  /** Cantidad de cámaras activadas (visibles en la grilla; no consumen cupo). */
+  /** Cantidad de proyectos activados (visibles en la grilla; no consumen cupo). */
   activeCount() {
     return [...this.cameras.values()].filter(
       (camera) =>
@@ -118,7 +118,7 @@ export class ProcessManager extends EventEmitter {
     return this.maxConcurrency;
   }
 
-  /** ¿La cámara está activada? */
+  /** ¿El proyecto está activado? */
   isActive(projectId) {
     return this.cameras.has(projectId);
   }
@@ -129,7 +129,7 @@ export class ProcessManager extends EventEmitter {
   }
 
   /**
-   * Activa una cámara: la marca `active` para que sea visible en la grilla.
+   * Activa un proyecto: lo marca `active` para que sea visible en la grilla.
    * NO reserva cupo de ejecución ni lanza ningún proceso (la activación es solo
    * visibilidad; el cupo se pide al ejecutar). Es idempotente si ya estaba.
    */
@@ -156,7 +156,7 @@ export class ProcessManager extends EventEmitter {
   }
 
   /**
-   * Desactiva una cámara: libera su visibilidad y mata cualquier ejecución en
+   * Desactiva un proyecto: libera su visibilidad y mata cualquier ejecución en
    * curso. Si además estaba esperando cupo, cancela su turno y limpia los
    * adjuntos temporales. Si se mató un proceso, el estado final es `stopped`.
    */
@@ -193,7 +193,7 @@ export class ProcessManager extends EventEmitter {
   /**
    * Lanza `opencode run` con el mensaje indicado, en el cwd del proyecto.
    *
-   * - Proyecto real: si la cámara no estaba activada, se activa primero (solo
+   * - Proyecto real: si no estaba activado, se activa primero (solo
    *   visibilidad, sin consumir cupo).
    * - Objetivo virtual `__main__` (orquestador gentle-ai): NO consume cupo ni
    *   necesita `process:start`. Corre en el `cwd` recibido, fuera del limitador.
@@ -232,7 +232,7 @@ export class ProcessManager extends EventEmitter {
 
     const isMain = projectId === MAIN_TARGET;
 
-    // Aseguramos que exista la "cámara" (estado por objetivo). El objetivo
+    // Aseguramos que exista el "proyecto" (estado por objetivo). El objetivo
     // virtual se crea directo; un proyecto real pasa por `activate` (solo
     // visibilidad: ya no se rechaza por capacidad).
     if (!this.cameras.has(projectId)) {
@@ -257,7 +257,7 @@ export class ProcessManager extends EventEmitter {
 
     const camera = this.cameras.get(projectId);
     // Chequeo de "ocupado": no permitimos dos ejecuciones a la vez para la misma
-    // cámara. Cuenta como ocupada tanto una ejecución EN CURSO (`run`) como una
+    // proyecto. Cuenta como ocupado tanto una ejecución EN CURSO (`run`) como una
     // que está ESPERANDO cupo (`pending`). No es un rechazo por capacidad.
     if (camera.run || camera.pending) {
       return { ok: false, error: `A run is already active for ${projectId}` };
@@ -367,7 +367,7 @@ export class ProcessManager extends EventEmitter {
    * cuando hay cupo. Devuelve el mismo resultado que `runPrompt`.
    */
   #startRun({ projectId, camera, runCwd, args, tempFiles, continued, resolvedAgent, limited }) {
-    // Defensivo: si la cámara ya no está (se desactivó mientras esperaba),
+    // Defensivo: si el proyecto ya no está (se desactivó mientras esperaba),
     // limpiamos los temporales y liberamos el cupo sin lanzar nada.
     if (this.cameras.get(projectId) !== camera) {
       this.#cleanupFiles(tempFiles);
@@ -427,12 +427,12 @@ export class ProcessManager extends EventEmitter {
         current.status = STATUS.ERROR;
         this.emit('state', { projectId, status: STATUS.ERROR });
       }
-      // Liberamos el cupo aunque la cámara ya no exista.
+      // Liberamos el cupo aunque el proyecto ya no exista.
       this.#releaseRun(run);
       this.#cleanupFiles(run.tempFiles);
     });
 
-    // Al terminar la ejecución, la cámara sigue activada y vuelve a `active`.
+    // Al terminar la ejecución, el proyecto sigue activado y vuelve a `active`.
     child.on('exit', (code, signal) => {
       this.#flushBuffers(projectId, run);
       const current = this.cameras.get(projectId);
@@ -442,7 +442,7 @@ export class ProcessManager extends EventEmitter {
         current.status = run.stopping ? STATUS.STOPPED : STATUS.ACTIVE;
         this.emit('state', { projectId, status: current.status });
       }
-      // Liberamos el cupo FUERA del guard `if (current)`: aunque la cámara se
+      // Liberamos el cupo FUERA del guard `if (current)`: aunque el proyecto se
       // haya matado o desactivado, su lugar vuelve al limitador para el próximo.
       this.#releaseRun(run);
       this.#cleanupFiles(run.tempFiles);
@@ -557,7 +557,7 @@ export class ProcessManager extends EventEmitter {
     }
   }
 
-  /** Desactiva todas las cámaras (se usa al apagar el bridge). */
+  /** Desactiva todos los proyectos (se usa al apagar el bridge). */
   stopAll() {
     for (const projectId of [...this.cameras.keys()]) {
       this.deactivate(projectId);
