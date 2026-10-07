@@ -245,7 +245,8 @@ zonas:
    su barra de comando (`CommandInput.vue`, con **adjuntos**). La barra de comando
    le habla a la **sesión de Gizmo de ESE módulo** (`gizmo:chat` con el id del
    módulo). Cada tarjeta tiene un botón para **abrir el proyecto en una pestaña**
-   (`http://localhost/<carpeta>/`) y su botón de foco. Al resaltar un módulo en la
+   (`http://localhost/<carpeta>/?_=<timestamp>`, con *cache-buster* para forzar la
+   recarga del HTML) y su botón de foco. Al resaltar un módulo en la
    barra lateral, la grilla lo trae a la vista con un scroll suave.
 4. **Consola de Gizmo (flotante)** (`MainConsole.vue` dentro del panel de
    `GizmoAssistant.vue`): ya **no** está anclada al pie. Al hacer click en el
@@ -276,13 +277,22 @@ elegidos pasan a la barra lateral y a la grilla de cámaras.
 
 **Sin vista previa ni activación manual**: las apps no se embeben nunca (no hay
 `<iframe>`), así se evita el problema de sesiones compartidas por `localStorage`
-entre apps servidas por nginx. Tampoco hay botón *Activar/Desactivar* ni selector
-de concurrencia: cargar un módulo alcanza, y el bridge lo activa automáticamente
-cuando recibe un prompt. La **cola de ejecución de módulos** es aparte del estado
-visible: se ejecutan hasta `N` procesos `opencode` a la vez (por defecto **3**),
-y los prompts extra ESPERAN en una cola **FIFO** (con una línea `system`
-*"En espera de cupo…"*) hasta que un cupo se libera. Nunca se rechaza un módulo
-por capacidad. `MAX_CONCURRENCY=0` significa **sin límite**.
+entre apps servidas por nginx. Tampoco hay botón *Activar/Desactivar*: cargar un
+módulo alcanza, y el bridge lo activa automáticamente cuando recibe un prompt.
+El **selector de concurrencia** vive arriba del panel **Módulos** (1 / 2 / 3 /
+∞ = sin límite): fija cuántos procesos `opencode` corren a la vez y el resto
+ESPERA en una cola **FIFO** (con una línea `system` *"En espera de cupo…"*) hasta
+que un cupo se libera. La cámara en espera muestra **"En cola #N"** con su lugar
+en la cola (compartida entre cámaras y workers de Gizmo). Nunca se rechaza un
+módulo por capacidad. `MAX_CONCURRENCY` fija el límite inicial (por defecto **3**;
+`0` = sin límite).
+
+**Bloqueo de módulos duplicados**: el panel **Módulos** identifica cada módulo por
+su nombre normalizado (minúsculas, sin espacios), así reconoce a *con tareas* y
+*sin tareas* como el MISMO módulo. Una app no se puede elegir dos veces: si ya
+tiene una **cámara abierta** en la grilla, o ya está **elegido en el otro
+apartado**, o ya está **elegido en el otro entorno** (DEMO/APP), la fila aparece
+deshabilitada con un candado.
 
 **Persistencia (localStorage propio de Vega)**: `vega:modules` (objetos de los
 módulos cargados) y `vega:selectedModule` (id resaltado) se guardan en
@@ -394,7 +404,7 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 | `log`              | `{ projectId, stream, line, ts }`         | Cada línea de salida del proceso         |
 | `process:exit`     | `{ projectId, code, signal }`             | Al terminar una ejecución                |
 | `concurrency:state`| `{ max }`                                 | Al conectar y al cambiar la concurrencia |
-| `gizmo:module`     | `{ projectId, state, sessionId?, question?, summary?, error?, usage? }` | Cada cambio de estado de un worker de Gizmo |
+| `gizmo:module`     | `{ projectId, state, sessionId?, question?, summary?, error?, model?, variant?, usage?, queuePosition? }` | Cada cambio de estado de un worker de Gizmo |
 | `gizmo:targets`    | `{ targets: [{ projectId, cwd, name, kind, hasPackageJson, hasGit }] }` | Al resolver los módulos elegidos; el frontend carga una cámara por target |
 | `error`            | `{ message }`                             | Ante un mensaje o acción inválida        |
 
@@ -495,7 +505,8 @@ base (`C:\projects`) con `POST /api/scan` y lista los proyectos detectados.
 El usuario selecciona uno o varios y con *Abrir (N) cámaras* se cargan como
 módulos en la grilla (una cámara por módulo). No arranca workers de Gizmo ni
 busca tareas: la cámara habla con la sesión de Gizmo de ESE módulo cuando
-recibís un prompt.
+recibís un prompt. Los proyectos **ya cargados** o **elegidos en el apartado de
+tareas** aparecen deshabilitados (bloqueo de duplicados, ver arriba).
 
 ### Monitoreo de consumo y elección de IA (modelo/variante)
 
@@ -701,8 +712,9 @@ viven las apps servidas por nginx.
   (lado frontend).
 - **¿Dónde vive la detección de proyectos?** En `bridge/src/scanner.js`
   (lista `PROJECT_MARKERS`).
-- **¿Cómo funciona la concurrencia?** Ya no hay UI de concurrencia ni botón de
-  activación: al cargar un módulo queda disponible y el bridge lo activa
+- **¿Cómo funciona la concurrencia?** Se ajusta con el **selector de concurrencia**
+  del panel **Módulos** (o con `MAX_CONCURRENCY` al arrancar el bridge). No hay
+  botón de activación: al cargar un módulo queda disponible y el bridge lo activa
   automáticamente cuando recibe un prompt. Un limitador COMPARTIDO
   (`bridge/src/runLimiter.js`) acota el TOTAL de procesos `opencode` a la vez
   (módulos y turnos de Gizmo juntos). El tope por defecto es **3**; los prompts
@@ -822,8 +834,9 @@ cambia con `PORT`.
 ### 10.3 Reglas de concurrencia (críticas)
 
 - Hay **un único cupo compartido**; el default es **3** procesos `opencode`
-  simultáneos. Se cambia con `MAX_CONCURRENCY` (`0` = sin límite; ausente, vacío
-  o inválido = 3).
+  simultáneos. Se cambia **en vivo** con el selector de concurrencia del panel
+  **Módulos** (1 / 2 / 3 / ∞) o con `MAX_CONCURRENCY` al arrancar (`0` = sin
+  límite; ausente, vacío o inválido = 3).
 - **Ningún módulo se rechaza por capacidad**: se encola. El único rechazo válido
   es "esta cámara ya tiene una ejecución en curso".
 - **Todo proceso `opencode` nuevo DEBE pasar por `runLimiter`.** Si agregás un

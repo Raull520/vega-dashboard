@@ -339,10 +339,17 @@ export class GizmoManager extends EventEmitter {
      *     limited: boolean,
      *     released: boolean
      *   },
-     *   pending: null | { cancel: () => boolean }
+     *   pending: null | { cancel: () => boolean, position: () => number }
      * }>}
      */
     this.workers = new Map();
+
+    // Cuando la cola compartida avanza (un cupo se libera o cambia el límite),
+    // refrescamos la POSICIÓN en cola de los workers que siguen esperando, así
+    // la cámara muestra "En cola #1", "#2", ... siempre al día.
+    if (typeof this.limiter.onChange === 'function') {
+      this.limiter.onChange(() => this.#refreshQueuePositions());
+    }
   }
 
   /**
@@ -953,6 +960,9 @@ export class GizmoManager extends EventEmitter {
       state: worker.status,
       model: worker.model || undefined,
       variant: worker.variant || undefined,
+      // Posición 1-based en la cola FIFO COMPARTIDA: solo si el worker espera
+      // cupo (`pending`). Las cámaras la muestran como "En cola #N".
+      queuePosition: worker.pending?.position?.() || undefined,
       ...extra
     };
   }
@@ -1039,7 +1049,7 @@ export class GizmoManager extends EventEmitter {
 
     // Gate del cupo: el limitador llama a `#startTurn` ya (si hay lugar) o cuando
     // se libere un cupo (si el worker queda esperando en la cola FIFO).
-    const { started, cancel } = this.limiter.enqueue(() => {
+    const { started, cancel, position } = this.limiter.enqueue(() => {
       run.limited = true;
       this.#startTurn(worker, run, args);
     });
@@ -1050,11 +1060,11 @@ export class GizmoManager extends EventEmitter {
     }
 
     // Sin cupo: el worker permanece visible en `queued` (el mismo estado que ya
-    // usaba) hasta que el limitador lo arranque. Guardamos el ticket para poder
-    // cancelarlo si el worker se detiene o se resetea mientras espera.
+    // usaba) hasta que el limitador lo arranque. Guardamos el ticket (con su
+    // posición) para cancelarlo o para mostrar en qué lugar de la cola está.
     worker.run = null;
     worker.status = GIZMO_STATE.QUEUED;
-    worker.pending = { cancel };
+    worker.pending = { cancel, position };
     this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId || undefined }));
   }
 
@@ -1113,6 +1123,18 @@ export class GizmoManager extends EventEmitter {
           this.#releaseRun(run);
         });
     });
+  }
+
+  /**
+   * Reemite el payload de los workers que siguen esperando cupo para refrescar
+   * su POSICIÓN en la cola FIFO compartida (cambia cuando otro turno arranca).
+   */
+  #refreshQueuePositions() {
+    for (const worker of this.workers.values()) {
+      if (worker.pending) {
+        this.emit('module', this.#modulePayload(worker));
+      }
+    }
   }
 
   /** Libera el cupo del limitador que ocupó un turno (una sola vez). */

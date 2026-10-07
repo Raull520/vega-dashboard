@@ -36,10 +36,11 @@ function normalizeMax(value, fallback = 3) {
  *
  * @param {{ max?: number }} [options] `max` = cupos simultáneos (0 = sin límite).
  * @returns {{
- *   enqueue: (start: () => void) => { started: boolean, cancel: () => boolean },
+ *   enqueue: (start: () => void) => { started: boolean, cancel: () => boolean, position: () => number },
  *   release: () => void,
  *   setMax: (n: number) => number,
  *   clear: () => void,
+ *   onChange: (listener: () => void) => (() => void),
  *   activeCount: number,
  *   queuedCount: number,
  *   max: number
@@ -54,6 +55,21 @@ export function createRunLimiter({ max = 3 } = {}) {
   // Evita reentrada si un callback de arranque llama a `release()` dentro de
   // `pump()` (por ejemplo, un spawn que falla y libera el cupo al instante).
   let pumping = false;
+  // Oyentes avisados cuando cambia la cola o los cupos: los managers releen la
+  // POSICIÓN en cola de sus trabajos pendientes y la reemiten al frontend. Un
+  // oyente roto no debe romper el limitador.
+  const listeners = [];
+
+  /** Avisa a los oyentes que cambió el estado de la cola/cupos. */
+  function notify() {
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch {
+        // Un oyente roto no rompe el limitador.
+      }
+    }
+  }
 
   /** ¿Hay cupo para arrancar otra ejecución ahora? (0 = sin límite). */
   function hasRoom() {
@@ -121,7 +137,22 @@ export function createRunLimiter({ max = 3 } = {}) {
       } else {
         queue.push(ticket);
       }
-      return { started: ticket.started, cancel: ticket.cancel };
+      notify();
+      return {
+        started: ticket.started,
+        cancel: ticket.cancel,
+        /**
+         * Posición 1-based en la cola FIFO (0 si ya arrancó o se canceló).
+         * Cambia a medida que la cola avanza; el manager la relee al refrescar.
+         */
+        position() {
+          if (ticket.started || ticket.cancelled) {
+            return 0;
+          }
+          const index = queue.indexOf(ticket);
+          return index >= 0 ? index + 1 : 0;
+        }
+      };
     },
 
     /** Libera un cupo ocupado y arranca el siguiente trabajo de la cola. */
@@ -130,18 +161,35 @@ export function createRunLimiter({ max = 3 } = {}) {
         active -= 1;
       }
       pump();
+      notify();
     },
 
     /** Actualiza el límite y re-empuja la cola (0 = sin límite). */
     setMax(next) {
       limit = normalizeMax(next);
       pump();
+      notify();
       return limit;
     },
 
     /** Vacía la cola de trabajos pendientes (no toca los que ya corren). */
     clear() {
       queue.length = 0;
+      notify();
+    },
+
+    /**
+     * Registra un oyente que se dispara cuando cambia la cola o los cupos, y
+     * devuelve una función para desuscribirlo.
+     */
+    onChange(listener) {
+      listeners.push(listener);
+      return () => {
+        const index = listeners.indexOf(listener);
+        if (index >= 0) {
+          listeners.splice(index, 1);
+        }
+      };
     },
 
     get activeCount() {

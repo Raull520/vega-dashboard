@@ -68,7 +68,13 @@ const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'an
 
 // Estado del worker de Gizmo de ESTE módulo y si está ocupado.
 const gizmoState = computed(() => props.gizmoModules[props.module.id]?.state);
-const moduleBusy = computed(() => gizmoState.value === 'working' || gizmoState.value === 'queued');
+// Posición 1-based en la cola FIFO compartida (0 = no está esperando cupo).
+const queuePosition = computed(
+  () => Number(props.gizmoModules[props.module.id]?.queuePosition) || 0
+);
+const moduleWorking = computed(() => gizmoState.value === 'working');
+const moduleQueued = computed(() => gizmoState.value === 'queued');
+const moduleBusy = computed(() => moduleWorking.value || moduleQueued.value);
 
 // Pregunta pendiente del worker de este módulo (llega cuando está `awaiting`).
 const gizmoQuestion = computed(() => props.gizmoModules[props.module.id]?.question || '');
@@ -103,10 +109,10 @@ function stopElapsed() {
   elapsedSeconds.value = 0;
 }
 
-// Solo contamos tiempo mientras el worker está `working`/`queued`; al terminar,
-// el intervalo se limpia.
+// Solo contamos tiempo mientras el worker está `working` (en cola se muestra la
+// posición, no el tiempo); al terminar, el intervalo se limpia.
 watch(
-  moduleBusy,
+  moduleWorking,
   (busy) => {
     if (busy) {
       startElapsed();
@@ -141,7 +147,12 @@ const currentVariant = computed(
 function openProject() {
   const raw = String(props.module.path || props.module.name || '').trim();
   const folder = raw.split(/[\\/]/).filter(Boolean).pop() || '';
-  window.open(`http://localhost/${folder}/`, '_blank', 'noopener');
+  // `?_=<timestamp>` es un cache-buster: el navegador trata la URL como distinta
+  // y vuelve a pedir el documento HTML al servidor. OJO: por seguridad el
+  // navegador NO permite limpiar la caché de otro origen por JS; si el index.html
+  // referencia bundles SIN hash, la solución de fondo es que nginx mande
+  // `Cache-Control: no-cache` para el HTML.
+  window.open(`http://localhost/${folder}/?_=${Date.now()}`, '_blank', 'noopener');
 }
 
 // Envía la instrucción escrita (y sus adjuntos) hacia el padre, junto con el
@@ -241,13 +252,20 @@ function handleModelChange({ model, variant }) {
 
     <!-- Cuerpo: conversación en vivo del módulo, llenando el alto restante. -->
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-2">
-      <!-- Aviso compacto mientras el worker de Gizmo del módulo está ocupado. -->
+      <!-- Aviso compacto mientras el worker de Gizmo del módulo está ocupado:
+           en cola muestra su lugar (FIFO compartido); trabajando, el tiempo. -->
       <div
         v-if="moduleBusy"
         class="mb-1 flex shrink-0 items-center gap-1.5 text-[10px] text-steel"
       >
-        <i class="fa-solid fa-ellipsis vega-pulse" aria-hidden="true"></i>
-        Gizmo está trabajando ({{ elapsedSeconds }}s)…
+        <template v-if="moduleQueued">
+          <i class="fa-solid fa-hourglass-half" aria-hidden="true"></i>
+          En cola{{ queuePosition ? ` #${queuePosition}` : '' }}
+        </template>
+        <template v-else>
+          <i class="fa-solid fa-ellipsis vega-pulse" aria-hidden="true"></i>
+          Gizmo está trabajando ({{ elapsedSeconds }}s)…
+        </template>
       </div>
       <ChatConversation
         :messages="logs"

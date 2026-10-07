@@ -11,6 +11,11 @@
  * módulos y, con "Trabajar (N)", el componente emite `work` con los NOMBRES
  * elegidos (deduplicados entre entornos); el padre (App) los manda al bridge.
  *
+ * BLOQUEO DE DUPLICADOS: un módulo ya cargado en la grilla, o ya elegido en el
+ * OTRO apartado ("sin tareas"), o elegido en el OTRO entorno, se muestra
+ * deshabilitado. La clave de identidad es el nombre normalizado, así DEMO y APP
+ * comparten selección y un mismo módulo no se puede elegir dos veces.
+ *
  * El componente NO conoce el bridge: recibe una función `fetchTasks` que le
  * devuelve el resumen de tareas (misma fuente que la insignia del botón de
  * Gizmo). Así se mantiene desacoplado y testeable.
@@ -19,6 +24,7 @@
  * FAILED_TESTING). El resto usa la paleta del tema.
  */
 import { computed, onMounted, ref } from 'vue';
+import { normalizeModuleKey } from '../utils/moduleKey.js';
 import GizmoTokenModal from './GizmoTokenModal.vue';
 
 const props = defineProps({
@@ -42,24 +48,42 @@ const props = defineProps({
   busy: {
     type: Boolean,
     default: false
+  },
+  // Claves normalizadas de los módulos YA cargados en la grilla (bloqueo).
+  loadedKeys: {
+    type: Array,
+    default: () => []
+  },
+  // Claves normalizadas elegidas en el OTRO apartado (bloqueo cruzado).
+  blockedKeys: {
+    type: Array,
+    default: () => []
   }
 });
 
-const emit = defineEmits(['work']);
+const emit = defineEmits(['work', 'selection-change']);
 
 // Última respuesta de `fetchTasks` (`{ ok, total, failedTesting, environments }`).
 const data = ref(null);
 // Estado de la consulta: cargando y mensaje de error legible.
 const loading = ref(false);
 const error = ref('');
-// Módulos elegidos (Set de nombres). Se reemplaza en cada toggle para que los
-// computed reaccionen igual que un array nuevo.
-const selected = ref(new Set());
+// Módulos elegidos: clave normalizada -> { name, env }. La clave es el nombre
+// normalizado, así un mismo módulo NO se puede elegir dos veces (ni bajo DEMO y
+// APP a la vez). Guardamos el entorno para mostrar la copia duplicada como
+// bloqueada en vez de seleccionada.
+const selectedByKey = ref(new Map());
+
+// Claves bloqueadas: ya cargadas en la grilla o elegidas en el otro apartado.
+const loadedKeySet = computed(() => new Set(props.loadedKeys));
+const blockedKeySet = computed(() => new Set(props.blockedKeys));
 
 /**
  * Entornos con tareas listos para mostrar. Solo incluimos entornos `ok` con
  * módulos y normalizamos los números. No deduplicamos módulos entre entornos:
- * el mismo nombre puede aparecer una vez bajo DEMO y otra vez bajo APP.
+ * el mismo nombre puede aparecer una vez bajo DEMO y otra vez bajo APP, pero
+ * cada fila calcula si está seleccionada en SU entorno, bloqueada por la grilla
+ * o bloqueada por una selección en el otro entorno.
  */
 const environments = computed(() => {
   const list = Array.isArray(data.value?.environments) ? data.value.environments : [];
@@ -71,13 +95,32 @@ const environments = computed(() => {
       failedTesting: Number(env.failedTesting) || 0,
       modules: env.modules
         .filter((mod) => mod?.name)
-        .map((mod) => ({
-          name: mod.name,
-          count: Number(mod.count) || 0,
-          failedTesting: Number(mod.failedTesting) || 0,
-          nextDate: mod.nextDate || null,
-          tasks: Array.isArray(mod.tasks) ? mod.tasks : []
-        }))
+        .map((mod) => {
+          const key = normalizeModuleKey(mod.name);
+          const selectedEnv = selectedByKey.value.get(key)?.env;
+          const isSelected = selectedEnv === env.name;
+          const loaded = loadedKeySet.value.has(key);
+          const blockedElsewhere = blockedKeySet.value.has(key);
+          const blockedByOtherEnv = !!selectedEnv && selectedEnv !== env.name;
+          let reason = '';
+          if (loaded) {
+            reason = 'Ya está cargado en la grilla';
+          } else if (blockedElsewhere) {
+            reason = 'Elegido en el otro apartado';
+          } else if (blockedByOtherEnv) {
+            reason = `Elegido en ${selectedEnv}`;
+          }
+          return {
+            name: mod.name,
+            count: Number(mod.count) || 0,
+            failedTesting: Number(mod.failedTesting) || 0,
+            nextDate: mod.nextDate || null,
+            tasks: Array.isArray(mod.tasks) ? mod.tasks : [],
+            isSelected,
+            isBlocked: loaded || blockedElsewhere || blockedByOtherEnv,
+            reason
+          };
+        })
     }))
     .filter((env) => env.modules.length > 0);
 });
@@ -130,9 +173,9 @@ function handleTokenSaved() {
   refresh();
 }
 
-// Cantidad de módulos elegidos (por nombre, sin duplicar entre entornos) y si
-// se puede pedir trabajo.
-const selectedCount = computed(() => selected.value.size);
+// Cantidad de módulos elegidos (por nombre normalizado, sin duplicar entre
+// entornos) y si se puede pedir trabajo.
+const selectedCount = computed(() => selectedByKey.value.size);
 const canWork = computed(() => selectedCount.value > 0 && props.connected && !props.busy);
 
 /** Devuelve las clases del badge de estado: rojo SOLO para FAILED_TESTING. */
@@ -193,15 +236,33 @@ async function refresh() {
   }
 }
 
-/** Alterna un módulo dentro/fuera de la selección (clave: nombre). */
-function toggle(name) {
-  const next = new Set(selected.value);
-  if (next.has(name)) {
-    next.delete(name);
+/** Avisa al padre las claves elegidas (para bloquearlas en el otro apartado). */
+function emitSelection() {
+  emit('selection-change', [...selectedByKey.value.keys()]);
+}
+
+/**
+ * Alterna un módulo dentro/fuera de la selección (clave: nombre normalizado).
+ * Si ya está elegido en el OTRO entorno, la fila está bloqueada y no hace nada.
+ */
+function toggle(envName, modName) {
+  const key = normalizeModuleKey(modName);
+  const next = new Map(selectedByKey.value);
+  const selectedEnv = next.get(key)?.env;
+  if (selectedEnv === envName) {
+    next.delete(key);
+  } else if (
+    selectedEnv !== undefined ||
+    loadedKeySet.value.has(key) ||
+    blockedKeySet.value.has(key)
+  ) {
+    // Bloqueado (otro entorno, grilla o el otro apartado): no se toca.
+    return;
   } else {
-    next.add(name);
+    next.set(key, { name: modName, env: envName });
   }
-  selected.value = next;
+  selectedByKey.value = next;
+  emitSelection();
 }
 
 /** Emite los nombres elegidos (deduplicados) y limpia la selección. */
@@ -209,8 +270,9 @@ function work() {
   if (!canWork.value) {
     return;
   }
-  emit('work', [...selected.value]);
-  selected.value = new Set();
+  emit('work', [...selectedByKey.value.values()].map((entry) => entry.name));
+  selectedByKey.value = new Map();
+  emitSelection();
 }
 
 onMounted(refresh);
@@ -326,27 +388,34 @@ onMounted(refresh);
               <button
                 type="button"
                 class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left transition"
-                :class="selected.has(mod.name) ? 'bg-navy text-white' : 'text-night hover:bg-ice'"
-                :title="`${mod.name} · ${mod.count} tareas`"
-                :aria-pressed="selected.has(mod.name)"
-                @click="toggle(mod.name)"
+                :class="
+                  mod.isSelected
+                    ? 'bg-navy text-white'
+                    : mod.isBlocked
+                      ? 'cursor-not-allowed text-sky'
+                      : 'text-night hover:bg-ice'
+                "
+                :disabled="mod.isBlocked"
+                :title="mod.reason || `${mod.name} · ${mod.count} tareas`"
+                :aria-pressed="mod.isSelected"
+                @click="toggle(env.name, mod.name)"
               >
                 <i
                   class="fa-solid"
-                  :class="selected.has(mod.name) ? 'fa-square-check' : 'fa-square'"
+                  :class="mod.isSelected ? 'fa-square-check' : mod.isBlocked ? 'fa-lock' : 'fa-square'"
                   aria-hidden="true"
                 ></i>
                 <span class="min-w-0 flex-1 truncate text-[11px] font-semibold">{{ mod.name }}</span>
                 <span
                   class="rounded-full px-1.5 text-[10px]"
-                  :class="selected.has(mod.name) ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
+                  :class="mod.isSelected ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
                 >
                   {{ mod.count }}
                 </span>
                 <span
                   v-if="mod.failedTesting > 0"
                   class="flex items-center gap-1 text-[10px]"
-                  :class="selected.has(mod.name) ? 'text-white' : 'text-red-700'"
+                  :class="mod.isSelected ? 'text-white' : 'text-red-700'"
                   :title="`${mod.failedTesting} en FAILED_TESTING`"
                 >
                   <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>

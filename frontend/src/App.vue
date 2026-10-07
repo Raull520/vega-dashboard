@@ -17,6 +17,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useBridge } from './composables/useBridge.js';
+import { normalizeModuleKey } from './utils/moduleKey.js';
 import ModulePicker from './components/ModulePicker.vue';
 import CameraGrid from './components/CameraGrid.vue';
 import MainConsole from './components/MainConsole.vue';
@@ -70,6 +71,8 @@ const {
   deleteSession,
   setModuleModel,
   stop,
+  maxConcurrency,
+  setConcurrency,
   startGizmoWorkByName
 } = useBridge();
 
@@ -369,6 +372,16 @@ function handleAddModules(modules) {
   }
 }
 
+// Claves normalizadas (id y nombre) de los módulos YA cargados en la grilla. El
+// panel Módulos las usa para bloquear volver a seleccionar una app que ya tiene
+// su cámara abierta, tanto en "con tareas" como en "sin tareas".
+const loadedModuleKeys = computed(() =>
+  loadedModules.value.flatMap((module) => [
+    normalizeModuleKey(module.id),
+    normalizeModuleKey(module.name)
+  ])
+);
+
 // ¿Gizmo (chat) está ocupado con un turno? Se usa para bloquear el botón de
 // trabajo del panel Módulos mientras hay una respuesta en curso.
 const gizmoChatBusy = computed(() => {
@@ -480,9 +493,11 @@ watch(gizmoTargets, (targets) => {
         :save-token="saveGizmoToken"
         :scan="scan"
         :base-path="basePath"
-        :loaded-ids="loadedModules.map((module) => module.id)"
+        :loaded-keys="loadedModuleKeys"
+        :max-concurrency="maxConcurrency"
         @work="handleGizmoWorkByName"
         @add-modules="handleAddModules"
+        @change-concurrency="setConcurrency"
       />
 
       <!-- Chat Principal: consola de chat. Arranca VACÍA: el primer turno lo

@@ -7,10 +7,15 @@
  * que el usuario elija uno o varios y abra sus cámaras. NO arranca workers de
  * Gizmo ni busca tareas: solo carga los módulos en la grilla de cámaras.
  *
+ * BLOQUEO DE DUPLICADOS: un proyecto ya cargado en la grilla, o ya elegido en el
+ * OTRO apartado ("con tareas"), se muestra deshabilitado. La identidad es el
+ * nombre normalizado, la misma clave que usa el apartado de tareas.
+ *
  * La detección la hace el bridge (`POST /api/scan`); acá solo se muestra y se
  * elige. El componente no conoce el bridge: recibe una función `scan`.
  */
 import { computed, onMounted, ref } from 'vue';
+import { normalizeModuleKey } from '../utils/moduleKey.js';
 
 const props = defineProps({
   // Función que escanea la ruta base y devuelve los proyectos (requerida).
@@ -23,8 +28,13 @@ const props = defineProps({
     type: String,
     default: ''
   },
-  // Ids de los módulos YA cargados (para marcar los que ya están en la grilla).
-  loadedIds: {
+  // Claves normalizadas (id y nombre) de los módulos YA cargados en la grilla.
+  loadedKeys: {
+    type: Array,
+    default: () => []
+  },
+  // Claves normalizadas elegidas en el OTRO apartado (bloqueo cruzado).
+  blockedKeys: {
     type: Array,
     default: () => []
   },
@@ -35,7 +45,7 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['add']);
+const emit = defineEmits(['add', 'selection-change']);
 
 // Proyectos detectados en el último escaneo.
 const projects = ref([]);
@@ -46,8 +56,9 @@ const error = ref('');
 const query = ref('');
 const selected = ref(new Set());
 
-// Ids ya cargados en la grilla, para marcarlos.
-const loadedSet = computed(() => new Set(props.loadedIds));
+// Claves bloqueadas: ya cargadas en la grilla o elegidas en el otro apartado.
+const loadedKeySet = computed(() => new Set(props.loadedKeys));
+const blockedKeySet = computed(() => new Set(props.blockedKeys));
 
 // Proyectos filtrados por la búsqueda (sin distinguir mayúsculas).
 const filtered = computed(() => {
@@ -57,6 +68,30 @@ const filtered = computed(() => {
   }
   return projects.value.filter((project) => project.name.toLowerCase().includes(term));
 });
+
+// Proyectos con su estado de selección/bloqueo ya resuelto (para el template).
+const decorated = computed(() =>
+  filtered.value.map((project) => {
+    const keyId = normalizeModuleKey(project.id);
+    const keyName = normalizeModuleKey(project.name);
+    const isLoaded = loadedKeySet.value.has(keyId) || loadedKeySet.value.has(keyName);
+    const blockedElsewhere = blockedKeySet.value.has(keyId) || blockedKeySet.value.has(keyName);
+    const isSelected = selected.value.has(project.id);
+    let reason = '';
+    if (isLoaded) {
+      reason = 'Ya está cargado en la grilla';
+    } else if (blockedElsewhere) {
+      reason = 'Elegido en el otro apartado';
+    }
+    return {
+      ...project,
+      isSelected,
+      isLoaded,
+      isBlocked: isLoaded || blockedElsewhere,
+      reason
+    };
+  })
+);
 
 const selectedCount = computed(() => selected.value.size);
 const canAdd = computed(() => selectedCount.value > 0 && props.connected);
@@ -81,15 +116,27 @@ async function refresh() {
   }
 }
 
-/** Alterna la selección de un proyecto (clave: id). */
-function toggle(id) {
+/** Avisa al padre las claves elegidas (para bloquearlas en el otro apartado). */
+function emitSelection() {
+  const keys = projects.value
+    .filter((project) => selected.value.has(project.id))
+    .flatMap((project) => [normalizeModuleKey(project.id), normalizeModuleKey(project.name)]);
+  emit('selection-change', keys);
+}
+
+/** Alterna la selección de un proyecto (clave: id). Ignora los bloqueados. */
+function toggle(project) {
+  if (project.isBlocked) {
+    return;
+  }
   const next = new Set(selected.value);
-  if (next.has(id)) {
-    next.delete(id);
+  if (next.has(project.id)) {
+    next.delete(project.id);
   } else {
-    next.add(id);
+    next.add(project.id);
   }
   selected.value = next;
+  emitSelection();
 }
 
 /** Emite los proyectos elegidos y limpia la selección. */
@@ -100,6 +147,7 @@ function add() {
   const chosen = projects.value.filter((project) => selected.value.has(project.id));
   emit('add', chosen);
   selected.value = new Set();
+  emitSelection();
 }
 
 onMounted(refresh);
@@ -164,37 +212,37 @@ onMounted(refresh);
       <!-- Lista de proyectos en grilla: aprovecha el ancho del panel. -->
       <div class="mt-2 grid max-h-80 grid-cols-2 gap-1.5 overflow-y-auto pr-1 md:grid-cols-3 xl:grid-cols-4">
         <button
-          v-for="project in filtered"
+          v-for="project in decorated"
           :key="project.id"
           type="button"
           class="flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-left transition"
-          :class="selected.has(project.id) ? 'border-navy bg-navy text-white' : 'border-sky/60 bg-white text-night hover:bg-ice'"
-          :title="project.path"
-          :aria-pressed="selected.has(project.id)"
-          @click="toggle(project.id)"
+          :class="
+            project.isSelected
+              ? 'border-navy bg-navy text-white'
+              : project.isBlocked
+                ? 'cursor-not-allowed border-sky/40 bg-white text-sky'
+                : 'border-sky/60 bg-white text-night hover:bg-ice'
+          "
+          :disabled="project.isBlocked"
+          :title="project.reason || project.path"
+          :aria-pressed="project.isSelected"
+          @click="toggle(project)"
         >
           <i
             class="fa-solid shrink-0"
-            :class="selected.has(project.id) ? 'fa-square-check' : 'fa-square'"
+            :class="project.isSelected ? 'fa-square-check' : project.isBlocked ? 'fa-lock' : 'fa-square'"
             aria-hidden="true"
           ></i>
           <span class="min-w-0 flex-1 truncate text-[11px] font-semibold">{{ project.name }}</span>
           <span
             class="shrink-0 rounded-full px-1.5 text-[10px]"
-            :class="selected.has(project.id) ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
+            :class="project.isSelected ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
           >
             {{ project.kind }}
           </span>
-          <i
-            v-if="loadedSet.has(project.id)"
-            class="fa-solid fa-check shrink-0 text-[10px]"
-            :class="selected.has(project.id) ? 'text-white/80' : 'text-steel'"
-            title="Ya está cargado en la grilla"
-            aria-hidden="true"
-          ></i>
         </button>
       </div>
-      <p v-if="filtered.length === 0" class="mt-2 px-2 py-3 text-center text-[11px] text-sky">
+      <p v-if="decorated.length === 0" class="mt-2 px-2 py-3 text-center text-[11px] text-sky">
         Nada coincide con la búsqueda.
       </p>
 
