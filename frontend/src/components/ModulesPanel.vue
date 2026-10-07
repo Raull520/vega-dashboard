@@ -134,6 +134,7 @@ const untaskedSelection = ref([]);
           :fetch-tasks="fetchTasks"
           :connected="connected"
           :busy="busy"
+          :save-token="saveToken"
           :loaded-keys="loadedKeys"
           :blocked-keys="untaskedSelection"
           @work="emit('work', $event)"

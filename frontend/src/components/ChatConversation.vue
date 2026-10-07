@@ -50,6 +50,12 @@ const props = defineProps({
   question: {
     type: String,
     default: ''
+  },
+  // ¿El asistente está generando la respuesta? Muestra una burbuja "escribiendo"
+  // con tres puntos animados al final de la conversación (sensación de chat vivo).
+  typing: {
+    type: Boolean,
+    default: false
   }
 });
 
@@ -164,14 +170,25 @@ const optionsKey = computed(() =>
 // Conjunto de opciones ya respondido localmente (se oculta hasta que cambie).
 const dismissedKey = ref('');
 
+// ¿El usuario ya respondió la pregunta/opciones actuales? Se pone en true al
+// confirmar una opción con Enviar o al aparecer un mensaje del usuario (respondió
+// por texto en la barra de comando). Se vuelve a false cuando llega una pregunta
+// nueva o texto nuevo de Gizmo, así las opciones de un turno nuevo se ofrecen de
+// nuevo. Sin esto, responder por texto dejaba las opciones de la pregunta pegadas.
+const answered = ref(false);
+
 // Opción elegida (índice dentro de actionOptions; -1 = ninguna).
 const selectedIndex = ref(-1);
 // Texto libre cuando la opción elegida es del tipo "otra respuesta".
 const freeText = ref('');
 
-// Opciones visibles: hay al menos dos y el usuario todavía no respondió.
+// Opciones visibles: hay al menos dos, el usuario todavía no respondió y no es un
+// conjunto ya descartado.
 const showOptions = computed(
-  () => actionOptions.value.length >= 2 && optionsKey.value !== dismissedKey.value
+  () =>
+    actionOptions.value.length >= 2 &&
+    !answered.value &&
+    optionsKey.value !== dismissedKey.value
 );
 
 // Texto de la opción elegida (si hay una).
@@ -209,6 +226,7 @@ function sendAnswer() {
   const answer = selectedIsFree.value ? freeText.value.trim() : selectedOption.value;
   // Ocultamos las opciones de inmediato; el eco del mensaje lo agrega el padre.
   dismissedKey.value = optionsKey.value;
+  answered.value = true;
   emit('answer', answer);
   selectedIndex.value = -1;
   freeText.value = '';
@@ -224,6 +242,32 @@ watch(
       selectedIndex.value = -1;
       freeText.value = '';
       dismissedKey.value = '';
+      answered.value = false;
+    }
+  }
+);
+
+// Sincronizamos el estado "respondida" con los mensajes nuevos: un mensaje del
+// usuario (respondió por texto en la barra de comando) da la pregunta por
+// respondida y oculta las opciones; un mensaje nuevo de Gizmo vuelve a habilitar
+// las opciones del turno nuevo. Así la pregunta no queda pegada cuando la
+// respuesta llega por fuera de los botones.
+watch(
+  () => props.messages.length,
+  (next, prev) => {
+    if (next <= prev) {
+      return;
+    }
+    for (let index = prev; index < next; index += 1) {
+      const message = props.messages[index];
+      if (message?.stream === 'user') {
+        answered.value = true;
+        selectedIndex.value = -1;
+        freeText.value = '';
+        dismissedKey.value = optionsKey.value;
+      } else if (message?.stream === 'gizmo') {
+        answered.value = false;
+      }
     }
   }
 );
@@ -239,7 +283,7 @@ function formatTime(ts) {
 // Al llegar mensajes nuevos (o al mostrar/ocultar el detalle), bajamos el
 // scroll al final.
 watch(
-  () => [props.messages.length, props.showDebug, actionOptions.value.length, questionText.value],
+  () => [props.messages.length, props.showDebug, props.typing, actionOptions.value.length, questionText.value],
   async () => {
     await nextTick();
     if (scroller.value) {
@@ -319,6 +363,21 @@ watch(
         </div>
       </div>
     </template>
+
+    <!-- Indicador "escribiendo": burbuja a la izquierda con tres puntos animados
+         mientras el asistente genera la respuesta (sensación de chat en vivo). -->
+    <div
+      v-if="typing"
+      class="mb-2 flex justify-start"
+      aria-live="polite"
+      aria-label="El asistente está escribiendo"
+    >
+      <div class="flex items-center rounded-2xl rounded-bl-sm border border-sky/60 bg-white px-3 py-2 shadow-sm">
+        <span class="typing-dot" aria-hidden="true"></span>
+        <span class="typing-dot" aria-hidden="true"></span>
+        <span class="typing-dot" aria-hidden="true"></span>
+      </div>
+    </div>
 
     <!-- Pregunta pendiente: muestra su texto para que no quede invisible cuando
          llega por el marcador `[[VEGA_QUESTION]]`. Las opciones (si las hay) se

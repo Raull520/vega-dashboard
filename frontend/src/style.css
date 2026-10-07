@@ -113,3 +113,36 @@ body {
 .vega-pulse {
   animation: vega-pulse 1.5s ease-in-out infinite;
 }
+
+/* Indicador de "escribiendo" del chat: tres puntos que suben y bajan en cadena
+ * (se usan dentro de una burbuja a la izquierda, como en las apps de mensajería). */
+@keyframes vega-typing {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.typing-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
+  border-radius: 9999px;
+  background-color: var(--color-steel);
+  animation: vega-typing 1.2s ease-in-out infinite both;
+}
+
+.typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}

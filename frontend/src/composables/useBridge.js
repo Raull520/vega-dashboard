@@ -584,7 +584,25 @@ export function useBridge() {
     if (!targetId) {
       return false;
     }
-    return send('gizmo:chat', { targetId, cwd, name, message, start, attachments });
+    const sent = send('gizmo:chat', { targetId, cwd, name, message, start, attachments });
+    if (sent) {
+      // Enviar un mensaje es responder: damos por resuelta la pregunta pendiente
+      // de ese objetivo. El bridge también la limpia al continuar la sesión, pero
+      // esto hace que el bloque desaparezca al instante (sin esperar el ida y vuelta).
+      clearPendingQuestion(targetId);
+    }
+    return sent;
+  }
+
+  /**
+   * Da por respondida la pregunta pendiente de un objetivo: limpia el `question`
+   * local para que el bloque "Pregunta pendiente" (y sus opciones) desaparezca de
+   * inmediato. No-op si el objetivo no tiene pregunta pendiente.
+   */
+  function clearPendingQuestion(targetId) {
+    if (targetId && gizmoModules[targetId]?.question) {
+      gizmoModules[targetId] = { ...gizmoModules[targetId], question: null };
+    }
   }
 
   /**
@@ -635,9 +653,7 @@ export function useBridge() {
     // quitamos la pregunta pendiente ya mismo: así el bloque "Pregunta pendiente"
     // desaparece al enviar, sin esperar el próximo `gizmo:module`.
     appendUserMessage(projectId, text);
-    if (gizmoModules[projectId]) {
-      gizmoModules[projectId] = { ...gizmoModules[projectId], question: null };
-    }
+    clearPendingQuestion(projectId);
     return true;
   }
 

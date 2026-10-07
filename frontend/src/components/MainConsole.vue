@@ -665,6 +665,7 @@ function handleConversationAnswer(option) {
           <ChatConversation
             :messages="currentLogs"
             :question="gizmoQuestion"
+            :typing="gizmoBusy"
             fill
             @answer="handleConversationAnswer"
           />

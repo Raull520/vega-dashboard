@@ -267,6 +267,7 @@ function handleModelChange({ model, variant }) {
       <ChatConversation
         :messages="logs"
         :question="gizmoQuestion"
+        :typing="moduleBusy"
         show-debug
         fill
         @answer="handleAnswer"
