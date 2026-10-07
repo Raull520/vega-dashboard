@@ -288,10 +288,15 @@ export class GizmoManager extends EventEmitter {
    * @param {typeof spawnCommand} [options.spawnFn] Función de spawn inyectable.
    *   Por defecto usa el spawn real; los tests pasan una falsa para inspeccionar
    *   los argumentos sin lanzar procesos de verdad.
+   * @param {object} [options.limiter] Limitador de ejecuciones COMPARTIDO con el
+   *   ProcessManager. En este slice solo se guarda la inyección; el gating de
+   *   los turnos de Gizmo llega en un cambio posterior.
    */
-  constructor({ spawnFn = spawnCommand } = {}) {
+  constructor({ spawnFn = spawnCommand, limiter = null } = {}) {
     super();
     this.spawnFn = spawnFn;
+    // Limitador compartido (cupos de proceso). Aún no se usa para gatear turnos.
+    this.limiter = limiter;
     /**
      * Mapa projectId -> worker.
      * @type {Map<string, {
