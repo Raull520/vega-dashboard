@@ -34,11 +34,19 @@ vega-dashboard/
 │  │  ├─ spawnCommand.js        # Lanza procesos hijos de forma segura (Windows/POSIX)
 │  │  ├─ gizmo.js               # Consulta tareas pendientes de Gizmo (DEMO/APP)
 │  │  ├─ gizmoManager.js        # Orquesta los turnos de trabajo del agente Gizmo
+│  │  ├─ gizmoTokens.js         # Store local del token vivo de Gizmo (gitignored)
 │  │  └─ attachments.js         # Escribe/limpia adjuntos temporales (procesos y chat)
 │  └─ scripts/
 │     ├─ check-quoting.js       # Verifica el entrecomillado de Windows
 │     ├─ fake-opencode.js       # Doble de prueba (imprime sus argumentos)
-│     └─ fake-opencode.test.js  # Test de `agent:prompt` (adjuntos + agente)
+│     ├─ fake-opencode.test.js  # Test de `agent:prompt` (adjuntos + agente)
+│     ├─ gizmo-tasks.test.js    # Test del resumen de tareas por entorno
+│     ├─ gizmo-tokens.test.js   # Test del store y la cadena de tokens de Gizmo
+│     └─ gizmo-orchestrator.test.js  # Test del chat principal (orquestador) vs cámaras
+├─ agents/
+│  └─ gizmo.md                  # Agente Gizmo del repo (se instala en el global)
+├─ scripts/
+│  └─ setup-gizmo.mjs           # Instala agents/gizmo.md en el global de opencode
 ├─ frontend/                    # Aplicación de interfaz (Vue)
 │  ├─ index.html                # HTML raíz donde se monta Vue
 │  ├─ vite.config.js            # Configuración de Vite (Vue + Tailwind)
@@ -62,9 +70,10 @@ vega-dashboard/
 │        ├─ StatusBadge.vue     # Etiqueta de estado del módulo
 │        ├─ GizmoAssistant.vue  # Botón flotante que abre el panel de chat de Gizmo
 │        ├─ GizmoTaskPicker.vue # Tareas por entorno (tabla): selección de módulos + "Trabajar"
+│        ├─ GizmoTokenModal.vue # Modal para reemplazar el token de un entorno vencido
 │        └─ ChatConversation.vue # Conversación estilo WhatsApp de la consola de Gizmo
-├─ package.json                 # Scripts raíz (install, dev, build, check, start)
-├─ start-vega.cmd               # Lanzador de un click: compila si falta, arranca el modo liviano y abre el navegador
+├─ package.json                 # Scripts raíz (install, setup:gizmo, dev, build, check, start)
+├─ start-vega.cmd               # Lanzador de un click: instala Gizmo si falta, compila si falta, arranca y abre el navegador
 ├─ README.md                    # Guía rápida de instalación y uso
 └─ AGENTS.md                    # Este archivo
 ```
@@ -133,11 +142,14 @@ Requisitos: **Node.js 22+** (desarrollado en v22.14.0) y **npm 10+**.
 # 1) Instalar dependencias de bridge y frontend
 npm run install:all
 
+# 1b) Instalar el agente Gizmo del repo en el global de opencode
+npm run setup:gizmo       # copia agents/gizmo.md a ~/.config/opencode/agent/
+
 # 2a) Modo liviano (recomendado): el bridge sirve la app compilada
 npm run build:frontend    # salida en frontend/dist/
 npm start                 # bridge en http://localhost:8787 sirviendo la UI
-# (o hacé doble clic en start-vega.cmd: compila si falta, arranca el bridge y
-#  abre el navegador por vos)
+# (o hacé doble clic en start-vega.cmd: instala Gizmo si falta, compila si falta,
+#  arranca el bridge y abre el navegador por vos)
 
 # 2b) Modo desarrollo con Vite + HMR (opt-in), en dos terminales:
 # Terminal 1 — levantar el bridge (HTTP + WebSocket)
@@ -146,6 +158,14 @@ npm run dev:bridge        # http://localhost:8787  (WebSocket: ws://localhost:87
 # Terminal 2 — levantar el frontend
 npm run dev:frontend      # http://localhost:5173
 ```
+
+**Agente Gizmo (`npm run setup:gizmo`).** El agente vive en el repo
+(`agents/gizmo.md`) y hay que instalarlo en el directorio global de opencode
+porque los workers de Gizmo corren con el `cwd` del MÓDULO
+(`C:\projects\<módulo>`): opencode descubre agentes del directorio global y de
+los `.opencode/` recorriendo HACIA ARRIBA desde ese cwd, así que un
+`.opencode/` dentro de vega-dashboard nunca se vería. `start-vega.cmd` hace este
+paso solo cuando el archivo global falta.
 
 **Modo liviano (un solo proceso).** Al hacer `npm start` (o doble clic en
 `start-vega.cmd`) el bridge monta `express.static(frontend/dist)` y un *fallback*
@@ -165,8 +185,14 @@ Puertos:
 El frontend deriva el origen del bridge según el modo: en desarrollo
 (`import.meta.env.DEV`) apunta a `:8787`, y en el build de producción usa el
 MISMO origen que sirvió la página (`window.location.host`), por lo que funciona
-con cualquier `PORT` y también desde `localhost`, `127.0.0.1` o una IP de la red
-local sin configuración extra.
+con cualquier `PORT` desde `localhost` o `127.0.0.1`.
+
+**Seguridad local (por diseño).** El bridge escucha SOLO en loopback (`127.0.0.1`
+por defecto; se puede cambiar con la variable `HOST`, a sabiendas del riesgo).
+CORS y el handshake del WebSocket aceptan únicamente orígenes locales
+(`localhost`, `127.0.0.1`, `::1`), así que una página web ajena o un origen
+remoto no pueden hablarle. Por eso, abrir la app desde una **IP de la LAN ya no
+funciona**: no es un escenario soportado.
 
 ## 5. Arquitectura y flujo de datos
 
@@ -226,13 +252,13 @@ zonas:
    **botón flotante de Gizmo** (sin arrastrar), el botón se **pega a la esquina
    más cercana** y despliega un **panel de chat flotante**; cerrarlo lo vuelve a
    esconder. Así la grilla de cámaras usa todo el alto. La lista de objetivos
-   incluye el **Orquestador (gentle-ai)** (`__main__`), **Gizmo (asistente)**
-   (`__gizmo__`, el **default**) y los **módulos cargados**. Con el objetivo
-   Gizmo el panel es una **conversación estilo WhatsApp** (`ChatConversation.vue`:
-   lo que dice Gizmo a la izquierda, lo que escribís vos a la derecha) y arriba
-   aparece una franja compacta con el progreso de los workers. Cerrar/abrir el
-   panel **no reinicia la sesión** (el estado vive en `useBridge.js` y la sesión
-   en el bridge, no en el DOM).
+   incluye el **Orquestador (gentle-ai)** (`__main__`), **Principal (orquestador
+   + Gizmo)** (`__gizmo__`, el **default**) y los **módulos cargados**. Con el
+   objetivo principal el panel es una **conversación estilo WhatsApp**
+   (`ChatConversation.vue`: lo que dice Gizmo a la izquierda, lo que escribís vos
+   a la derecha) y arriba aparece una franja compacta con el progreso de los
+   workers. Cerrar/abrir el panel **no reinicia la sesión** (el estado vive en
+   `useBridge.js` y la sesión en el bridge, no en el DOM).
 
 **Grilla equilibrada y modo foco**: la cantidad de columnas se calcula según los
 módulos cargados (`ceil(sqrt(n))`), así 4 módulos forman una **cruz 2x2** que
@@ -271,6 +297,8 @@ Además del WebSocket, el bridge expone rutas HTTP por `fetch`.
 | GET    | `/api/health`      | —                         | `{ ok: true }`                                                                   |
 | POST   | `/api/scan`        | `{ basePath: "<dir>" }`   | `{ basePath, projects: [...] }`                                                  |
 | GET    | `/api/gizmo/tasks` | —                         | `{ ok, generatedAt, total, failedTesting, environments: [...] }` (ver detalle)   |
+| GET    | `/api/gizmo/tokens` | —                        | `{ ok: true, environments: [ { name, configured } ] }` (nunca el valor)          |
+| POST   | `/api/gizmo/tokens` | `{ environment, token }` | `{ ok: true, environment }` o `{ ok: false, error }`                             |
 | GET    | `/api/commands`    | —                         | `{ ok: true, commands: [ { name, description } ] }`                              |
 | GET    | `/api/models`      | —                         | `{ ok: true, models: [ { provider, model, id, variants } ] }`                     |
 | GET    | `/api/sessions`    | query `directory`         | `{ ok: true, sessions: [ { id, title, updated, created } ] }`                    |
@@ -304,6 +332,19 @@ donde `tasks` es la lista de tareas de ese módulo: `id` (número/identificador)
 estimada de resolución, si la hay). Un entorno que falla devuelve
 `{ name, ok: false, error }` y no impide que el otro responda. `generatedAt` es la
 marca de tiempo (milisegundos) del cálculo.
+
+`GET /api/gizmo/tokens` devuelve el estado de configuración de cada entorno:
+`{ ok: true, environments: [ { name, configured } ] }`. `configured` es un
+booleano (hay token en la variable externa o en el store local); **nunca** se
+devuelve el valor del token.
+
+`POST /api/gizmo/tokens` con `{ environment, token }` reemplaza el token de un
+entorno (DEMO/APP). Valida el nombre y que el token no esté vacío, lo **valida
+contra la API de Acme** con `validateToken` y, solo si responde OK, lo
+persiste en `bridge/data/gizmo-tokens.json` (gitignored) y lo inyecta en
+`process.env` con `applyToEnv()`. Devuelve `{ ok: true, environment }` o
+`{ ok: false, error }` (por ejemplo `HTTP 401`). **Nunca** devuelve ni registra
+el token.
 
 ### Slash-commands (`/comando`)
 
@@ -384,15 +425,19 @@ escribió el usuario): el bridge nunca lo emite.
 
 `attachments` es un array de `{ name, mime, dataBase64 }` (máximo 3, ~8 MB cada
 uno; los más grandes se rechazan con un mensaje `error`). `agent` es opcional.
-En `gizmo:chat`, `start: true` es el arranque automático que hace el frontend al
-abrir la consola de Gizmo: el bridge reencuadra al agente con la ruta base y el
-protocolo de trabajo.
+En `gizmo:chat`, `start: true` sigue disponible para reencuadrar un chat de
+módulo con su ruta base. El objetivo `__gizmo__` (chat principal) ya **no**
+depende de `start`: corre como orquestador y, en el PRIMER turno de cada sesión
+(incluido después de un reset), antepone un arranque de una línea con la ruta
+base, el contexto de Gizmo y el protocolo headless; con una sesión abierta manda
+solo el texto. Las cámaras de módulo siguen usando el agente `gizmo`.
 
 `projectId` puede ser un proyecto real o un objetivo virtual: `__main__` (la
-consola principal / orquestador) o `__gizmo__` (el asistente Gizmo). Los eventos
-`project:state`, `log` y `process:exit` de esos objetivos también llegan con su
-mismo `projectId` (`'__main__'` o `'__gizmo__'`). Las respuestas del chat de
-Gizmo llegan como `log` con `projectId: '__gizmo__'` y `stream: "gizmo"`.
+consola principal / orquestador) o `__gizmo__` (el chat principal, orquestador +
+contexto de Gizmo). Los eventos `project:state`, `log` y `process:exit` de esos
+objetivos también llegan con su mismo `projectId` (`'__main__'` o `'__gizmo__'`).
+Las respuestas del chat principal llegan como `log` con `projectId: '__gizmo__'`
+y `stream: "gizmo"`.
 
 ### Asistente flotante Gizmo
 
@@ -415,17 +460,32 @@ recargar (acotada para que el botón siempre quede dentro de la ventana).
   `fetchTasks` (en `App.vue` es `fetchGizmoTasks` de `useBridge.js`, que pega
   contra `GET /api/gizmo/tasks`).
 
-**Resolución de tokens (sin secretos en el repo).** Por entorno, el bridge usa
-las variables de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` si están
-definidas; si no, **parsea en runtime** el archivo del agente de opencode (ruta
-en la variable `GIZMO_AGENT_FILE`, por defecto
+**Resolución de tokens (default commiteado, token vivo local).** Por entorno, el
+bridge resuelve el token en tres capas, de mayor a menor prioridad:
+
+1. variable de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` (override de ops);
+2. store local `bridge/data/gizmo-tokens.json` (**gitignored**): el token vivo,
+   que se reemplaza desde la UI;
+3. token **por defecto** commiteado en `agents/gizmo.md` (se instala en el
+   global con `npm run setup:gizmo`).
+
+El archivo del agente se lee en runtime (ruta en `GIZMO_AGENT_FILE`, por defecto
 `~/.config/opencode/agent/gizmo.md`) para extraer las dos URLs de tareas y los
-valores `token DEMO:` / `token APP:`. Los **tokens** y las **URLs de tareas**
-nunca se commitean y **nunca llegan al navegador**: el bridge consulta las APIs y
-envía al frontend solo el resumen agregado. El **correo de quien creó cada tarea**
-sí se muestra en el panel Módulos del navegador, porque forma parte de ese
-resumen. Si a un entorno le falta configuración, ese entorno se reporta con
-`ok: false` y un `error`, y el otro entorno sigue funcionando.
+valores `token DEMO:` / `token APP:`. Los **valores** de los tokens y las **URLs
+de tareas** nunca llegan al navegador: el bridge consulta las APIs y envía al
+frontend solo el resumen agregado. Los **tokens por defecto sí se commitean** en
+`agents/gizmo.md` (decisión explícita del usuario); el token vivo queda en el
+store local gitignored. El **correo de quien creó cada tarea** sí se muestra en
+el panel Módulos del navegador, porque forma parte de ese resumen. Si a un
+entorno le falta configuración, ese entorno se reporta con `ok: false` y un
+`error`, y el otro entorno sigue funcionando.
+
+Cuando un entorno devuelve **401/403**, el panel **Módulos** ofrece
+**Reemplazar token** (`GizmoTokenModal.vue`, abierto desde `GizmoTaskPicker.vue`):
+se pega el token nuevo, el bridge lo **valida** contra la API y, si responde OK,
+lo persiste en el store y lo inyecta en los procesos hijos —sin reiniciar el
+bridge—. El modal se abre solo, una vez por montaje, ante un error de
+autenticación, y también desde el botón manual.
 
 ### Módulos sin tareas (abrir cámaras desde el html)
 
@@ -559,19 +619,25 @@ se elige un **objetivo** (el selector sigue disponible):
   `opencode run` en el `cwd` del workspace con el agente `gentle-orchestrator`,
   NO ocupa un lugar de concurrencia y NO necesita `process:start`. Su salida
   llega con `projectId: '__main__'` y se muestra en el panel del orquestador.
-- **Gizmo (asistente)** — valor `__gizmo__`. Es un *chat interactivo* con el
-  agente `gizmo`, mostrado como una **conversación estilo WhatsApp** (Gizmo a la
-  izquierda, vos a la derecha). Funciona como una conversación real: cada
-  mensaje es **un turno** `opencode run --agent gizmo` headless y el siguiente
-  mensaje **continúa la misma sesión** con `--session <id>`. Al abrir la consola
-  con este objetivo, el frontend manda el primer turno con `start: true`: el
-  bridge le pasa a Gizmo la **ruta base**, le pide que te pregunte qué módulos
-  trabajar y le enseña el marcador `[[VEGA_WORK]]` para arrancar los workers. Su
-  salida llega con `projectId: '__gizmo__'` (los textos con stream `gizmo`, el
-  ciclo de vida con `system`). Como `__main__`, es virtual: no ocupa concurrencia
-  ni necesita `process:start`. Acepta **adjuntos (imágenes)**: el bridge los
-  escribe a temporales y los pasa al proceso con `--file`, y la conversación
-  muestra la miniatura del mensaje enviado.
+- **Principal (orquestador + Gizmo)** — valor `__gizmo__`. Es el *chat principal*
+  de Vega, mostrado como una **conversación estilo WhatsApp** (Gizmo a la
+  izquierda, vos a la derecha). Corre como el orquestador (`opencode run --agent
+  gentle-orchestrator`, sobreescribible con `VEGA_MAIN_CHAT_AGENT`) con el
+  **contexto de Gizmo inyectado** en el primer turno de la sesión. Funciona como
+  una conversación real: cada mensaje es **un turno** headless y el siguiente
+  **continúa la misma sesión** con `--session <id>`; con la sesión ya abierta
+  **no** se reinyecta el arranque. En ese primer turno el bridge le pasa la
+  **ruta base**, el contexto de Gizmo (los módulos son apps Angular 2 beta, cada
+  uno con su `AGENTS.md`; pedir permiso antes de Gruntfile/callservices/index;
+  subir la versión del `package.json` antes de cada cambio salvo que ya haya una
+  pendiente; una tarea a la vez; NUNCA `git add/commit/push/rebase/reset --hard`
+  sin pedido explícito), el protocolo headless de marcadores y un resumen
+  best-effort de tareas (DEMO/APP por módulo). Su salida llega con
+  `projectId: '__gizmo__'` (los textos con stream `gizmo`, el ciclo de vida con
+  `system`). Como `__main__`, es virtual: no ocupa concurrencia ni necesita
+  `process:start`. Acepta **adjuntos (imágenes)**: el bridge los escribe a
+  temporales y los pasa al proceso con `--file`, y la conversación muestra la
+  miniatura del mensaje enviado.
 - **Un módulo** — corre en la carpeta del módulo con el agente
   `gentle-ai-worker` y su salida se ve en la consola de ese módulo.
 
@@ -596,7 +662,9 @@ ejecución.
    `gentle-ai-worker` para proyectos.
 
 El objetivo `__gizmo__` **no** pasa por `processManager.runPrompt`: el chat lo
-atiende `gizmoManager.chat`, que fija siempre el agente `gizmo`.
+atiende `gizmoManager.chat`, que elige el agente **por worker**:
+`gentle-orchestrator` para `__gizmo__` (chat principal) y `gizmo` para las
+cámaras de módulo (sobreescribibles con `VEGA_MAIN_CHAT_AGENT` / `VEGA_GIZMO_AGENT`).
 
 El `cwd` de la consola principal es la **raíz del workspace** (por defecto, la
 última ruta base escaneada); para un proyecto, es la ruta de ese proyecto.
@@ -705,14 +773,16 @@ Flujo del modo liviano:
 
 ```bash
 npm run install:all        # una sola vez
+npm run setup:gizmo        # instala el agente Gizmo en el global de opencode
 npm run build:frontend     # genera frontend/dist (obligatorio antes de servir)
 npm start                  # bridge en http://localhost:8787 sirviendo la UI
 ```
 
-`start-vega.cmd` hace lo mismo pero **de un click**: si falta `frontend/dist` lo
-compila, arranca el bridge y abre el navegador. En modo liviano la UI y el
-WebSocket comparten **el mismo origen** (`http://localhost:8787`), así que no hay
-CORS ni puerto de Vite. El puerto se cambia con `PORT`.
+`start-vega.cmd` hace lo mismo pero **de un click**: si falta el agente Gizmo
+global lo instala, si falta `frontend/dist` lo compila, arranca el bridge y abre
+el navegador. En modo liviano la UI y el WebSocket comparten **el mismo origen**
+(`http://localhost:8787`), así que no hay CORS ni puerto de Vite. El puerto se
+cambia con `PORT`.
 
 ### 10.2 Piezas del modo liviano (qué se cambió y por qué)
 
@@ -721,12 +791,14 @@ CORS ni puerto de Vite. El puerto se cambia con `PORT`.
 | `bridge/src/runLimiter.js` | **Limitador compartido FIFO** de ejecuciones `opencode`. Acota el TOTAL de procesos simultáneos (módulos + workers de Gizmo). `max=0` = ilimitado. |
 | `bridge/src/processManager.js` | **Cola de ejecución de módulos**: activar un módulo ya no rechaza por cupo; el prompt encola y arranca solo al liberarse un cupo (aviso `system` *"En espera de cupo…"*). |
 | `bridge/src/gizmoManager.js` | Los turnos de Gizmo piden cupo al **mismo** limitador; los que no consiguen quedan en `queued` ("En cola") y arrancan solos. |
-| `bridge/src/wsHub.js` | **Batching de logs**: agrupa los frames `log` en una ventana de ~50 ms (FIFO) para no inundar de renders. |
-| `bridge/server.js` | Sirve **`frontend/dist` + fallback SPA** (antes del 404, sin tapar `/api` ni `/ws`); `MAX_CONCURRENCY` con parse NaN-safe; inyecta el limitador en ambos managers. |
+| `bridge/src/wsHub.js` | **Batching de logs** (~50 ms FIFO) y **verifyClient de origen local** en el handshake del WebSocket. |
+| `bridge/server.js` | Sirve **`frontend/dist` + fallback SPA** (sin tapar `/api` ni `/ws`); **escucha en loopback (`HOST`)**; **CORS restringido** a orígenes locales; `MAX_CONCURRENCY` con parse NaN-safe; inyecta el limitador en ambos managers. |
 | `frontend/src/composables/useBridge.js` | Origen del bridge según modo; historial de logs **200** (`localStorage['vega:maxLogLines']`); batching de logs entrantes. |
 | `frontend/src/main.js` | **Font Awesome Solid-only** (menos CSS/fuentes). |
-| `package.json` | Script `start`. |
-| `start-vega.cmd` | Lanzador de un click. |
+| `bridge/src/gizmoTokens.js` | Store local del token vivo de Gizmo (gitignored) y sincronización a `process.env`. |
+| `scripts/setup-gizmo.mjs` | Instala `agents/gizmo.md` en el global de opencode (idempotente). |
+| `package.json` | Scripts `start` y `setup:gizmo`. |
+| `start-vega.cmd` | Lanzador de un click (instala Gizmo si falta, compila si falta). |
 
 ### 10.3 Reglas de concurrencia (críticas)
 
@@ -786,11 +858,17 @@ Checklist obligatorio para cualquier cambio futuro:
 | Variable / clave | Default | Efecto |
 | ---------------- | ------- | ------ |
 | `PORT` | `8787` | Puerto del bridge (y de la UI en modo liviano) |
+| `HOST` | `127.0.0.1` | Interfaz de escucha del bridge (loopback por defecto; no exponer a la LAN sin querer) |
 | `MAX_CONCURRENCY` | `3` | Máximo de procesos `opencode` a la vez (`0` = ilimitado) |
 | `VITE_PORT` | `5173` | Puerto del Vite dev (solo desarrollo) |
 | `OPENCODE_BIN` | `opencode` | Ejecutable de OpenCode |
+| `VEGA_MAIN_CHAT_AGENT` | `gentle-orchestrator` | Agente del chat principal (`__gizmo__`) |
+| `VEGA_GIZMO_AGENT` | `gizmo` | Agente de las cámaras de módulo |
 | `VEGA_MODELS_PROVIDERS` | `opencode-go` | Providers del catálogo de modelos |
 | `vega:maxLogLines` (localStorage) | `200` | Historial de logs por cámara |
+
+Telemetría de gentle-ai: envía **solo metadatos** y se puede desactivar con
+`DO_NOT_TRACK=1` (o `GENTLE_AI_TELEMETRY=0`).
 
 ### 10.8 Troubleshooting del modo liviano
 

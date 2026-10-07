@@ -23,9 +23,17 @@ Desde la raíz del repositorio:
 
 ```bash
 npm run install:all
+npm run setup:gizmo
 ```
 
-Esto ejecuta `npm install` dentro de `bridge/` y `frontend/`.
+`npm run install:all` ejecuta `npm install` dentro de `bridge/` y `frontend/`.
+
+`npm run setup:gizmo` instala el agente **Gizmo** del repo
+(`agents/gizmo.md`) en el directorio global de agentes de opencode
+(`~/.config/opencode/agent/gizmo.md`). Hace falta porque los workers de Gizmo
+corren con el `cwd` del módulo, y opencode solo descubre agentes del directorio
+global (un `.opencode/` dentro de vega-dashboard no se vería). Si usás
+`start-vega.cmd`, este paso se hace solo cuando el agente falta.
 
 ## Ejecución
 
@@ -84,15 +92,15 @@ La salida queda en `frontend/dist/`.
    Gizmo de ESE módulo** y ves la respuesta como chat. No hace falta activar
    nada: la activación es automática.
 5. Usá la **Consola** (dentro del panel flotante que abre el botón de Gizmo;
-   ya no está anclada al pie) para chatear con **Gizmo (asistente)** —el
-   **default**—, con el **Orquestador (gentle-ai)** o para enviar una instrucción
-   a un **módulo cargado**. El panel muestra la **conversación/estado del
-   objetivo seleccionado**. **Gizmo (asistente)** es un
-   chat con el agente `gizmo` (consultar tareas pendientes, listar módulos,
-   preguntar sobre cuál trabajar, etc.): cada mensaje continúa la misma
-   conversación. Escribí o pegá el texto, adjuntá imágenes si querés (botón
-   **Adjuntar** o pegado desde el portapapeles; **Gizmo todavía no soporta
-   adjuntos**) y elegí el objetivo con el selector o con **Tab**. **Enter**
+   ya no está anclada al pie) para chatear con **Principal (orquestador +
+   Gizmo)** —el **default**—, con el **Orquestador (gentle-ai)** o para enviar una
+   instrucción a un **módulo cargado**. El panel muestra la
+   **conversación/estado del objetivo seleccionado**. **Principal** es un chat
+   con el agente `gentle-orchestrator` y el **contexto de Gizmo inyectado**
+   (consultar tareas pendientes, listar módulos, preguntar sobre cuál trabajar,
+   etc.): cada mensaje continúa la misma conversación. Escribí o pegá el texto,
+   adjuntá imágenes si querés (botón **Adjuntar** o pegado desde el
+   portapapeles) y elegí el objetivo con el selector o con **Tab**. **Enter**
    envía; **Shift+Enter** agrega un salto de línea.
 6. Usá el **botón flotante de Gizmo** para abrir/cerrar su panel de chat
    (cerrarlo **no reinicia la sesión**). Sobre el botón se ve la **insignia** con
@@ -177,16 +185,32 @@ en la **consola de la cámara** de ese módulo.
 | GET    | `/api/health` | —                          | `{ "ok": true }`                                                                |
 | POST   | `/api/scan`   | `{ "basePath": "<dir>" }`  | `{ "basePath", "projects": [{ id, name, path, kind, hasPackageJson, hasGit }] }` |
 | GET    | `/api/gizmo/tasks` | —                     | `{ "ok", "generatedAt", "total", "failedTesting", "environments": [{ "name", "ok", "count", "failedTesting", "modules": [{ "name", "count", "failedTesting", "nextDate" }] }] }` |
+| GET    | `/api/gizmo/tokens` | —                    | `{ "ok": true, "environments": [{ "name", "configured" }] }` (nunca el valor) |
+| POST   | `/api/gizmo/tokens` | `{ "environment", "token" }` | `{ "ok": true, "environment" }` o `{ "ok": false, "error" }`    |
 
 Una ruta inválida o inexistente devuelve HTTP `400` con `{ "error": "<mensaje>" }`.
 
 Las tareas de Gizmo (`GET /api/gizmo/tasks`) consultan dos entornos (DEMO y
 APP). Las URLs y los tokens se resuelven en el **bridge**, nunca en el
-navegador: se toman de las variables de entorno `GIZMO_DEMO_TOKEN` /
-`GIZMO_APP_TOKEN` si están definidas; si no, se **leen en runtime** del archivo
-del agente de opencode (`GIZMO_AGENT_FILE`, por defecto
-`~/.config/opencode/agent/gizmo.md`). Los tokens, las URLs y los correos
-personales **nunca se commitean** en el repositorio.
+navegador. La resolución de cada token, de mayor a menor prioridad, es:
+
+1. variable de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` (override de ops);
+2. store local `bridge/data/gizmo-tokens.json` (**no versionado**: ahí vive el
+   token vivo que se reemplaza desde la UI);
+3. token **por defecto** commiteado en `agents/gizmo.md` (se instala en el
+   directorio global con `npm run setup:gizmo`).
+
+Los **valores** de los tokens y las **URLs de tareas** nunca llegan al
+navegador: el bridge consulta las APIs y envía solo el resumen agregado. Los
+correos de quien creó cada tarea sí se muestran, porque forman parte de ese
+resumen. Los tokens por defecto **sí se commitean** en `agents/gizmo.md` (una
+decisión explícita); el token vivo, en cambio, queda en el store local
+gitignored.
+
+Si un entorno devuelve **401/403** (token vencido), el panel **Módulos** ofrece
+**Reemplazar token**: un modal donde se pega el token nuevo. El bridge lo
+**valida** contra la API y, si responde OK, lo persiste en el store y lo inyecta
+en los procesos hijos, sin reiniciar el bridge.
 
 ### WebSocket (`/ws`)
 
@@ -224,8 +248,8 @@ Streams posibles: `stdout`, `stderr`, `gentle`, `gizmo`. Estados de Gizmo:
 
 `attachments` es una lista de `{ name, mime, dataBase64 }` (máximo 3, ~8 MB
 cada uno). `projectId` puede ser un proyecto real o un objetivo virtual:
-`__main__` (la Consola principal / orquestador) o `__gizmo__` (el asistente
-Gizmo).
+`__main__` (la Consola principal / orquestador) o `__gizmo__` (el chat principal,
+orquestador + contexto de Gizmo).
 
 ### Notas de comportamiento
 
@@ -235,10 +259,11 @@ Gizmo).
 - Agentes por defecto: `gentle-orchestrator` para el objetivo `__main__`
   (Orquestador gentle-ai) y `gentle-ai-worker` para los proyectos. Se pueden
   sobreescribir con `VEGA_MAIN_AGENT` y `VEGA_PROJECT_AGENT`.
-- El chat de **Gizmo (asistente)** (`__gizmo__`) no pasa por `processManager`:
-  lo atiende `gizmoManager.chat`, que fija el agente `gizmo` y continúa la misma
-  sesión con `--session <id>`. Sus respuestas llegan con `projectId: '__gizmo__'`
-  y stream `gizmo`.
+- El chat **Principal** (`__gizmo__`) no pasa por `processManager`: lo atiende
+  `gizmoManager.chat`, que corre el agente `gentle-orchestrator` (con el contexto
+  de Gizmo inyectado en el primer turno de cada sesión) y continúa la misma
+  sesión con `--session <id>`. Las cámaras de módulo siguen usando el agente
+  `gizmo`. Sus respuestas llegan con `projectId: '__gizmo__'` y stream `gizmo`.
 - La salida se emite línea por línea. Toda línea que mencione `gentle-ai` se
   emite con `stream: "gentle"` y pone el proyecto en `gentle-running`.
 - El flujo **Trabajar tareas** (elegido desde el chat de Gizmo) lanza el agente
@@ -259,7 +284,12 @@ Gizmo).
   `opencode run` no lee stdin; dejarlo abierto (pipe) lo colgaba esperando
   entrada para siempre (`working` eterno → "Gizmo is busy").
 - CORS está habilitado en el bridge; el frontend deduce el host del bridge a
-  partir de `window.location.hostname`.
+  partir de `window.location.hostname`. El bridge escucha SOLO en loopback
+  (`127.0.0.1` por defecto, ajustable con `HOST`) y acepta CORS/WebSocket
+  únicamente desde orígenes locales (`localhost`, `127.0.0.1`, `::1`); abrirlo
+  desde una IP de la LAN ya no funciona (por diseño).
+- La telemetría de gentle-ai envía solo metadatos y se puede desactivar con
+  `DO_NOT_TRACK=1` (o `GENTLE_AI_TELEMETRY=0`).
 
 ## Estructura del proyecto
 

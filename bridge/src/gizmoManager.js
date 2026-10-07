@@ -220,6 +220,24 @@ export const GIZMO_STATE = Object.freeze({
   ERROR: 'error'
 });
 
+// Objetivo virtual del chat PRINCIPAL de Vega. Es el único objetivo que corre
+// como orquestador (`gentle-orchestrator`) con el contexto de Gizmo inyectado en
+// el primer turno de cada sesión. Las cámaras de módulo siguen usando el agente
+// `gizmo` sin cambios.
+export const MAIN_CHAT_TARGET = '__gizmo__';
+
+/**
+ * Resuelve el agente de un chat según el objetivo: el orquestador de Gentle-ai
+ * para el chat principal (`__gizmo__`) y `gizmo` para los módulos/cámaras.
+ * Se puede sobreescribir con `VEGA_MAIN_CHAT_AGENT` / `VEGA_GIZMO_AGENT`.
+ */
+function resolveChatAgent(targetId) {
+  if (targetId === MAIN_CHAT_TARGET) {
+    return process.env.VEGA_MAIN_CHAT_AGENT || 'gentle-orchestrator';
+  }
+  return process.env.VEGA_GIZMO_AGENT || 'gizmo';
+}
+
 // Aviso de una sola línea: en headless no existe la herramienta `question`.
 const CHAT_PREAMBLE = 'IMPORTANTE: en este entorno NO hay interfaz interactiva y la herramienta "question" NO está disponible: hacé tus preguntas como texto normal y terminá tu turno, que yo te respondo en el próximo mensaje.';
 
@@ -362,6 +380,8 @@ export class GizmoManager extends EventEmitter {
         name: name || projectId,
         // Un worker de trabajo edita un módulo; un worker de chat conversa.
         kind: 'worker',
+        // Agente del turno: los workers de módulo usan `gizmo`.
+        agent: resolveChatAgent(projectId),
         status: GIZMO_STATE.QUEUED,
         sessionId: null,
         question: null,
@@ -438,6 +458,8 @@ export class GizmoManager extends EventEmitter {
         name: name || targetId,
         // Un worker de chat conversa con el usuario (no edita un módulo).
         kind: 'chat',
+        // Agente por objetivo: orquestador para el principal, `gizmo` para módulos.
+        agent: resolveChatAgent(targetId),
         // Un worker de chat nace `idle`: listo para el primer mensaje.
         status: 'idle',
         sessionId: null,
@@ -476,11 +498,22 @@ export class GizmoManager extends EventEmitter {
 
     // Texto del turno: si no hay mensaje, un empujón mínimo.
     const text = typeof message === 'string' && message.trim() !== '' ? message : 'Empezá.';
+    const hasMessage = typeof message === 'string' && message.trim() !== '';
     let composed;
-    if (start) {
-      // Arranque de la consola: reencuadramos a Gizmo con la ruta base y el
+    if (targetId === MAIN_CHAT_TARGET) {
+      if (worker.sessionId) {
+        // Ya hay sesión: el contexto vive en la sesión, mandamos solo el texto.
+        composed = text;
+      } else {
+        // Primer turno de la sesión (incluye después de un reset): inyectamos el
+        // arranque del chat principal (orquestador + contexto de Gizmo).
+        const startup = await this.#buildMainChatStartup(cwd);
+        composed = hasMessage ? startup + ' ' + message : startup;
+      }
+    } else if (start) {
+      // Arranque de la consola de un módulo: reencuadramos con la ruta base y el
       // protocolo para preguntar qué módulos trabajar y pedir los workers.
-      composed = this.#buildChatStartup(cwd) + (typeof message === 'string' && message.trim() !== '' ? ' ' + message : '');
+      composed = this.#buildChatStartup(cwd) + (hasMessage ? ' ' + message : '');
     } else if (worker.sessionId) {
       composed = text;
     } else {
@@ -579,6 +612,8 @@ export class GizmoManager extends EventEmitter {
         cwd,
         name: name || targetId,
         kind: 'chat',
+        // Agente por objetivo: orquestador para el principal, `gizmo` para módulos.
+        agent: resolveChatAgent(targetId),
         status: 'idle',
         sessionId: null,
         question: null,
@@ -825,6 +860,73 @@ export class GizmoManager extends EventEmitter {
     ].join(' ');
   }
 
+  /**
+   * Arranque del chat PRINCIPAL (objetivo `__gizmo__`). Es UNA sola línea (en
+   * Windows `cmd.exe` corta el argumento en el primer salto): posiciona al
+   * modelo como el orquestador de Gentle-ai con el contexto de Gizmo inyectado
+   * y le da el protocolo headless de marcadores. El resumen de tareas es
+   * best-effort: si la consulta falla, se omite sin romper el turno.
+   */
+  async #buildMainChatStartup(basePath) {
+    const parts = [
+      `Sos el chat principal de Vega y actuás como el orquestador de Gentle-ai. Tu directorio de trabajo es la ruta base "${basePath}" y cada subcarpeta es un módulo.`,
+      'Ves el bosque completo: podés leer y editar archivos en cualquier módulo cuando haga falta.',
+      'Contexto de Gizmo SIEMPRE presente: los módulos son apps Angular 2 beta; cada uno tiene su propio AGENTS.md que debés respetar; pedí permiso antes de tocar Gruntfile, callservices o index; subí la versión del package.json del módulo antes de cada cambio salvo que ya haya una versión pendiente; y trabajá una tarea a la vez.',
+      'REGLA DURA: NUNCA ejecutes git add, commit, push, rebase ni reset --hard sin un pedido explícito del usuario.',
+      'Protocolo headless: no existe la herramienta question; para pedir una decisión terminá tu turno con [[VEGA_QUESTION]] <tu pregunta, con las opciones si aplica> [[/VEGA_QUESTION]] y detenete; para terminar, con [[VEGA_DONE]] <resumen corto> [[/VEGA_DONE]].',
+      'El trabajo por módulo se arranca con los botones de la UI; si el usuario te lo pide por texto, terminá tu turno con [[VEGA_WORK]] <nombres exactos de las carpetas, separados por coma> [[/VEGA_WORK]] y detenete.'
+    ];
+
+    const summary = await this.#buildTasksSummary();
+    if (summary) {
+      parts.push(summary);
+    }
+    return parts.join(' ');
+  }
+
+  /**
+   * Resumen best-effort de tareas pendientes (por entorno DEMO/APP, con el
+   * conteo por módulo) para sembrarlo en el arranque del chat principal. Nunca
+   * lanza: si la consulta falla o falta configuración, devuelve una cadena vacía.
+   */
+  async #buildTasksSummary() {
+    let detailed;
+    try {
+      detailed = await fetchGizmoTasksDetailed();
+    } catch {
+      return '';
+    }
+    const lines = [];
+    for (const env of detailed?.environments || []) {
+      if (!env?.ok || !Array.isArray(env.tasks)) {
+        continue;
+      }
+      const counts = new Map();
+      for (const task of env.tasks) {
+        const moduleName = task?.module?.name;
+        if (!moduleName) {
+          continue;
+        }
+        const key = normalizeName(moduleName);
+        const entry = counts.get(key) || { name: moduleName, count: 0 };
+        entry.count += 1;
+        counts.set(key, entry);
+      }
+      if (counts.size === 0) {
+        lines.push(`${env.name}: sin tareas pendientes`);
+        continue;
+      }
+      const detail = [...counts.values()]
+        .map((entry) => `${entry.name} (${entry.count})`)
+        .join(', ');
+      lines.push(`${env.name}: ${env.tasks.length} tarea(s) — ${detail}`);
+    }
+    if (lines.length === 0) {
+      return '';
+    }
+    return `Tareas pendientes ahora (best-effort): ${lines.join(' | ')}.`;
+  }
+
   /** Emite una línea de sistema para un objetivo (separada de la salida del modelo). */
   #emitSystemTo(projectId, line) {
     this.emit('log', {
@@ -918,8 +1020,9 @@ export class GizmoManager extends EventEmitter {
     // en el parser de opencode: consume lo que sigue hasta el próximo flag. Por
     // eso los `--file` van ANTES de `--session`/`--format` y el mensaje queda al
     // final, detrás de un flag.
-    // run --agent gizmo [--model <m>] [--variant <v>] [--file <p>...] [--session <id>] --format json "<mensaje>"
-    const args = ['run', '--agent', 'gizmo'];
+    // run --agent <agente> [--model <m>] [--variant <v>] [--file <p>...] [--session <id>] --format json "<mensaje>"
+    // El agente es POR WORKER: orquestador para el chat principal, `gizmo` para módulos.
+    const args = ['run', '--agent', worker.agent || 'gizmo'];
     if (worker.model) {
       args.push('--model', worker.model);
     }

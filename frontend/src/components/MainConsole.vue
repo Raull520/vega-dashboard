@@ -6,7 +6,8 @@
  * `GizmoAssistant` en su slot). Muestra la conversación/terminal del objetivo
  * elegido y permite escribir o pegar una instrucción (con imágenes adjuntas):
  *  - "Orquestador (gentle-ai)" (valor `__main__`): chatea en este panel.
- *  - "Gizmo (asistente)" (valor `__gizmo__`): chatea en este panel.
+ *  - "Principal (orquestador + Gizmo)" (valor `__gizmo__`): chatea en este panel
+ *    como el orquestador con el contexto de Gizmo inyectado.
  *  - Un módulo: envía la instrucción a la consola de ese módulo.
  *
  * Es una columna flexible: cabecera compacta arriba, área de conversación que
@@ -31,7 +32,8 @@ import { extractNumberedOptions } from '../utils/messageFormat.js';
 
 // Objetivo virtual del orquestador gentle-ai (debe coincidir con el bridge).
 const MAIN_TARGET = '__main__';
-// Objetivo virtual del asistente Gizmo (debe coincidir con el bridge).
+// Objetivo virtual del chat principal: orquestador + contexto de Gizmo (debe
+// coincidir con el bridge).
 const GIZMO_TARGET = '__gizmo__';
 // Límites de adjuntos (espejo de los límites que aplica el bridge).
 const MAX_ATTACHMENTS = 3;
@@ -131,7 +133,7 @@ let attachmentSeq = 0;
 // proyecto escaneado.
 const targetOptions = computed(() => [
   { value: MAIN_TARGET, label: 'Orquestador (gentle-ai)', path: props.workspaceRoot },
-  { value: GIZMO_TARGET, label: 'Gizmo (asistente)', path: props.workspaceRoot },
+  { value: GIZMO_TARGET, label: 'Principal (orquestador + Gizmo)', path: props.workspaceRoot },
   ...props.projects.map((project) => ({
     value: project.id,
     label: project.name,
@@ -510,7 +512,7 @@ function submit() {
   notice.value = isMainTarget.value
     ? '→ Enviado al orquestador (gentle-ai)'
     : isGizmoTarget.value
-      ? '→ Enviado a Gizmo (asistente)'
+      ? '→ Enviado al chat principal (orquestador + Gizmo)'
       : `→ Enviado a ${option?.label || target.value}`;
 
   text.value = '';

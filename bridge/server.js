@@ -37,6 +37,30 @@ import { createWsHub } from './src/wsHub.js';
 // Puerto del bridge (se puede cambiar con la variable PORT).
 const PORT = Number(process.env.PORT) || 8787;
 
+// Host de escucha. Por defecto SOLO loopback: el bridge puede lanzar procesos
+// hijos, así que no debe quedar expuesto a la LAN. Se puede sobreescribir con
+// la variable HOST a sabiendas del riesgo.
+const HOST = process.env.HOST || '127.0.0.1';
+
+/**
+ * ¿El origen de una petición es local? Aceptamos peticiones SIN `Origin`
+ * (clientes nativos y el mismo origen) y orígenes cuyo host sea loopback. Esto
+ * deja funcionar a Vite en desarrollo (`http://localhost:5173`) y al build
+ * liviano servido por el propio bridge (mismo origen), pero bloquea páginas web
+ * ajenas y orígenes remotos.
+ */
+function isLocalOrigin(origin) {
+  if (!origin) {
+    return true;
+  }
+  try {
+    const { hostname } = new URL(origin);
+    return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Parsea `MAX_CONCURRENCY` a prueba de errores:
  *  - ausente, vacía o no numérica → 3 (valor por defecto).
@@ -61,8 +85,9 @@ const DEFAULT_MAX_CONCURRENCY = parseMaxConcurrency(process.env.MAX_CONCURRENCY)
 applyToEnv();
 
 const app = express();
-// Habilitamos CORS para que el frontend (otro puerto) pueda llamar al bridge.
-app.use(cors({ origin: true }));
+// CORS restringido a orígenes locales: el frontend (otro puerto en desarrollo)
+// puede llamar al bridge, pero NO reflejamos cualquier origen ajeno.
+app.use(cors({ origin: (origin, callback) => callback(null, isLocalOrigin(origin)) }));
 app.use(express.json({ limit: '1mb' }));
 
 const server = http.createServer(app);
@@ -82,11 +107,13 @@ const processManager = new ProcessManager({
 // mismo limitador compartido (su uso llega en un slice posterior).
 const gizmoManager = new GizmoManager({ limiter: runLimiter });
 // El hub comparte el mismo servidor HTTP y usa el ProcessManager + GizmoManager.
+// Le pasamos el predicado de origen local para que rechace handshakes remotos.
 const hub = createWsHub({
   server,
   processManager,
   gizmoManager,
-  scan: scanProjects
+  scan: scanProjects,
+  isOriginAllowed: isLocalOrigin
 });
 
 // Chequeo de salud simple.
@@ -242,9 +269,9 @@ app.use((_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
-server.listen(PORT, () => {
-  console.log(`[vega-bridge] HTTP + WebSocket listening on http://localhost:${PORT}`);
-  console.log(`[vega-bridge] WebSocket endpoint: ws://localhost:${PORT}/ws`);
+server.listen(PORT, HOST, () => {
+  console.log(`[vega-bridge] HTTP + WebSocket listening on http://${HOST}:${PORT}`);
+  console.log(`[vega-bridge] WebSocket endpoint: ws://${HOST}:${PORT}/ws`);
   console.log(`[vega-bridge] Max concurrency: ${processManager.maxConcurrency === 0 ? 'unlimited' : processManager.maxConcurrency}`);
 });
 

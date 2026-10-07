@@ -20,9 +20,20 @@ import { WebSocketServer } from 'ws';
  * @param {import('./processManager.js').ProcessManager} options.processManager
  * @param {(basePath: string) => Promise<{ basePath: string, projects: object[] }>} [options.scan]
  * @param {import('./gizmoManager.js').GizmoManager} [options.gizmoManager]
+ * @param {(origin: string|undefined) => boolean} [options.isOriginAllowed]
+ *   Predicado que decide si se acepta un `Origin` en el handshake. Si no se
+ *   provee, se permite todo (el hub aislado no conoce la política del bridge).
  */
-export function createWsHub({ server, processManager, scan, gizmoManager }) {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+export function createWsHub({ server, processManager, scan, gizmoManager, isOriginAllowed } = {}) {
+  // Por defecto permitimos todos los orígenes; `server.js` inyecta la política
+  // real (solo loopback) para bloquear orígenes remotos/ajenos.
+  const allowOrigin = typeof isOriginAllowed === 'function' ? isOriginAllowed : () => true;
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    // Rechaza el handshake de un origen NO local antes de aceptar el socket.
+    verifyClient: (info) => allowOrigin(info.origin)
+  });
 
   /** Envía un mensaje a TODOS los clientes conectados. */
   function broadcast(type, payload) {

@@ -10,7 +10,9 @@
     "dev": "node --watch server.js",
     "check:quoting": "node scripts/check-quoting.js",
     "test:agent-prompt": "node scripts/fake-opencode.test.js",
-    "test:gizmo-tasks": "node scripts/gizmo-tasks.test.js"
+    "test:gizmo-tasks": "node scripts/gizmo-tasks.test.js",
+    "test:gizmo-tokens": "node scripts/gizmo-tokens.test.js",
+    "test:gizmo-orchestrator": "node scripts/gizmo-orchestrator.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
