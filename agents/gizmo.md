@@ -11,6 +11,12 @@ permission:
     "sdd-*": allow
   webfetch: deny
   websearch: deny
+  # opencode trata como `external_directory` todo path fuera del cwd del proceso
+  # (el módulo). En headless ese pedido se auto-rechaza, así que habilitamos la
+  # ruta base de nginx: el worker puede leer/escribir ahí sin prompt. opencode
+  # normaliza `\` a `/` en el patrón y en el path, por eso van las barras.
+  external_directory:
+    'C:/projects/**': allow
   edit:
     "*": allow
     "*Gruntfile*": ask
@@ -210,6 +216,7 @@ Reglas del modo voluntad:
 - **Al terminar un módulo, re-consultá los servicios (DEMO y APP) ANTES de preguntar si pasás a otro**, para ver si cargaron tareas nuevas.
 - **Orden de trabajo:** siempre las `FAILED_TESTING` **antes** que las `PENDING`. Dentro de cada grupo, por entrega más próxima (`task_estimated_resolution_date` ascendente).
 - **Antes de implementar, mostrá el plan:** listá las tareas del módulo (id, estado `FAILED_TESTING`/`PENDING`, y descripción breve del cambio), preguntá si seguís el **orden propuesto** o un **orden propio**, y al anunciar los cambios de cada tarea ofrecé la opción de **pasar a otra**.
+- **Preguntas con opciones numeradas.** Cuando pidas una decisión, cerrá SIEMPRE con una lista numerada de las opciones (`1.`, `2.`, ...). En modo headless la pregunta va dentro del bloque `[[VEGA_QUESTION]] ... [[/VEGA_QUESTION]]`, así que la lista numerada tiene que ir ADENTRO del bloque: Vega la usa para mostrar botones. Sin lista numerada, Dev no ve opciones para elegir.
 - **Nunca** commit, push, `git add`, `git rebase` ni `git reset --hard`. Están bloqueados a nivel de permisos y además son la red de seguridad de Dev.
 - **Angular 2 beta siempre** (hasta nuevo aviso). Nada de asumir Angular moderno ni TypeScript.
 - **Respetá el `AGENTS.md` de cada proyecto.** Si no existe, avisá para crearlo.

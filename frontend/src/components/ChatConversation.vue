@@ -14,9 +14,11 @@
  * detalle idénticas y consecutivas se colapsan con un sufijo `×N`. A TODOS los
  * textos se les quitan los códigos de escape ANSI.
  *
- * Si hay una pregunta pendiente (`question`) o la última respuesta de Gizmo
- * termina en una lista numerada, esas opciones se muestran como botones y al
- * hacer click se emite `answer`.
+ * Si hay una pregunta pendiente (`question`) se muestra su TEXTO en un bloque
+ * "Pregunta pendiente"; si trae una lista numerada, sus ítems se muestran como
+ * botones (y el texto no los repite). Si no hay pregunta, la última respuesta de
+ * Gizmo que termina en lista numerada también ofrece botones. Al hacer click en
+ * un botón se emite `answer`.
  *
  * Auto-scroll al fondo cuando cambia la cantidad de mensajes.
  */
@@ -107,6 +109,25 @@ const groups = computed(() => {
 // Opciones de la pregunta pendiente del worker (si trae una lista numerada).
 const questionOptions = computed(() => extractNumberedOptions(props.question));
 
+// Texto de la pregunta pendiente SIN las líneas de opciones: las opciones ya se
+// muestran como botones abajo, así que acá va solo la prosa para no duplicar.
+// Sin esto, una pregunta que llega por el marcador `[[VEGA_QUESTION]]` (cuyas
+// líneas son protocolo y no se muestran) quedaba invisible.
+const questionText = computed(() => {
+  const raw = String(props.question || '').trim();
+  if (!raw) {
+    return '';
+  }
+  if (questionOptions.value.length < 2) {
+    return raw;
+  }
+  return raw
+    .split('\n')
+    .filter((line) => !/^\s*\d+[.)]\s+/.test(line))
+    .join('\n')
+    .trim();
+});
+
 // Opciones del último mensaje de Gizmo (solo si TERMINA en lista numerada).
 const messageOptions = computed(() => {
   for (let index = props.messages.length - 1; index >= 0; index -= 1) {
@@ -139,7 +160,7 @@ function formatTime(ts) {
 // Al llegar mensajes nuevos (o al mostrar/ocultar el detalle), bajamos el
 // scroll al final.
 watch(
-  () => [props.messages.length, props.showDebug, actionOptions.value.length],
+  () => [props.messages.length, props.showDebug, actionOptions.value.length, questionText.value],
   async () => {
     await nextTick();
     if (scroller.value) {
@@ -219,6 +240,22 @@ watch(
         </div>
       </div>
     </template>
+
+    <!-- Pregunta pendiente: muestra su texto para que no quede invisible cuando
+         llega por el marcador `[[VEGA_QUESTION]]`. Las opciones (si las hay) se
+         muestran como botones abajo, así que acá no se repiten. -->
+    <div
+      v-if="questionText"
+      class="mt-2 rounded-lg border border-steel/50 bg-white/80 px-2.5 py-1.5"
+    >
+      <p class="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-steel">
+        Pregunta pendiente
+      </p>
+      <div
+        class="text-xs leading-relaxed text-night"
+        v-html="formatMessageHtml(questionText)"
+      ></div>
+    </div>
 
     <!-- Opciones accionables: responden la pregunta pendiente de un toque. -->
     <div v-if="actionOptions.length >= 2" class="mt-2 flex flex-wrap gap-1.5 border-t border-sky/40 pt-2">

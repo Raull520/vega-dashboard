@@ -593,6 +593,19 @@ archivos sensibles, sube la versión del `package.json` cuando corresponde,
 trabaja **una tarea a la vez** y **nunca** hace commit ni push. Vega tampoco
 commitea.
 
+**Permisos de archivos fuera del módulo (`external_directory`).** Un worker de
+módulo corre con `cwd` = la carpeta de su módulo (`C:\projects\<módulo>`), así
+que para opencode cualquier path fuera de ahí (por ejemplo leer un proyecto
+hermano bajo `C:\projects`) es un `external_directory`. En modo headless
+(`opencode run --format json`) ese pedido no se puede responder y se
+**auto-rechaza**, por eso `agents/gizmo.md` declara en su `permission` un
+allow-list `external_directory: 'C:/projects/**': allow`. opencode normaliza
+`\` a `/` tanto en el patrón como en el path del target, así que van con barras
+`/`. Con esto el worker puede leer/escribir bajo la ruta base sin prompt;
+cualquier ruta **fuera** de `C:\projects` sigue bloqueada. Las reglas de
+`edit`/`bash` no cambian (`git commit/push/rebase/reset` siguen denegados;
+`Gruntfile`/`callservices`/`index` siguen en `ask`).
+
 ### Continuidad de la conversación (T13)
 
 OpenCode guarda las sesiones **por proyecto (según el directorio de trabajo)**.
@@ -644,6 +657,11 @@ se elige un **objetivo** (el selector sigue disponible):
 Cambios de objetivo: con el `<select>` o con **Tab** (mientras el textarea tiene
 el foco, se evita el cambio de foco del navegador). **Enter** envía;
 **Shift+Enter** inserta un salto de línea.
+
+**Compositor con auto-crecimiento.** El campo multilínea **crece con el texto**
+hasta ~5 líneas (112px a `leading-5`) y recién ahí scrollea; al enviar vuelve a
+su altura base. Aplica tanto a la consola principal como a la barra de comando
+de cada cámara (`CommandInput.vue`).
 
 **Adjuntos (imágenes):** se pueden pegar desde el portapapeles (`paste`) o elegir
 con el botón *Adjuntar* (`accept="image/*"`). Se envían como

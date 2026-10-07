@@ -23,9 +23,10 @@ import { nextTick, onMounted, ref } from 'vue';
 import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
 
 // Altura base de la fila del compositor (36px) y tope de crecimiento del
-// textarea (96px), para que el campo y los botones queden alineados.
+// textarea (112px ≈ 5 líneas a `leading-5`, más el padding vertical), para que
+// el campo crezca con el texto y recién ahí scrollee.
 const COMPOSER_HEIGHT = '36px';
-const TEXTAREA_MAX_HEIGHT = 96;
+const TEXTAREA_MAX_HEIGHT = 112;
 
 // Límites de adjuntos (espejo de los límites que aplica el bridge).
 const MAX_ATTACHMENTS = 3;
@@ -283,7 +284,7 @@ function submit() {
         rows="1"
         :placeholder="placeholder"
         :disabled="disabled"
-        class="console-font h-9 max-h-24 min-w-0 flex-1 resize-none overflow-y-auto rounded border border-sky/70 bg-white px-2 py-1.5 text-xs leading-5 text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50 disabled:opacity-50"
+        class="console-font h-9 max-h-28 min-w-0 flex-1 resize-none overflow-y-auto rounded border border-sky/70 bg-white px-2 py-1.5 text-xs leading-5 text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50 disabled:opacity-50"
         @keydown="handleKeydown"
         @input="handleInput"
         @paste="handlePaste"

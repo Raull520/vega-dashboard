@@ -873,7 +873,7 @@ export class GizmoManager extends EventEmitter {
       'Ves el bosque completo: podés leer y editar archivos en cualquier módulo cuando haga falta.',
       'Contexto de Gizmo SIEMPRE presente: los módulos son apps Angular 2 beta; cada uno tiene su propio AGENTS.md que debés respetar; pedí permiso antes de tocar Gruntfile, callservices o index; subí la versión del package.json del módulo antes de cada cambio salvo que ya haya una versión pendiente; y trabajá una tarea a la vez.',
       'REGLA DURA: NUNCA ejecutes git add, commit, push, rebase ni reset --hard sin un pedido explícito del usuario.',
-      'Protocolo headless: no existe la herramienta question; para pedir una decisión terminá tu turno con [[VEGA_QUESTION]] <tu pregunta, con las opciones si aplica> [[/VEGA_QUESTION]] y detenete; para terminar, con [[VEGA_DONE]] <resumen corto> [[/VEGA_DONE]].',
+      'Protocolo headless: no existe la herramienta question; para pedir una decisión terminá tu turno con [[VEGA_QUESTION]] <tu pregunta, con las opciones SIEMPRE como lista numerada (1., 2., ...) dentro del bloque> [[/VEGA_QUESTION]] y detenete; para terminar, con [[VEGA_DONE]] <resumen corto> [[/VEGA_DONE]].',
       'El trabajo por módulo se arranca con los botones de la UI; si el usuario te lo pide por texto, terminá tu turno con [[VEGA_WORK]] <nombres exactos de las carpetas, separados por coma> [[/VEGA_WORK]] y detenete.'
     ];
 
@@ -1400,7 +1400,7 @@ export class GizmoManager extends EventEmitter {
     parts.push(
       'Seguí TODAS tus reglas habituales: respetá el AGENTS.md del módulo, priorizá las tareas FAILED_TESTING antes que las PENDING, pedí permiso antes de tocar Gruntfile/callservices/index, subí la versión del package.json cuando corresponda, trabajá una tarea a la vez y NO hagas commit ni push.',
       'IMPORTANTE: en este entorno NO hay interfaz interactiva y la herramienta "question" NO está disponible.',
-      'Cada vez que necesites una decisión mía, terminá tu turno con exactamente: [[VEGA_QUESTION]] <tu pregunta, con las opciones si aplica> [[/VEGA_QUESTION]] y detenete; te respondo en el próximo mensaje.',
+      'Cada vez que necesites una decisión mía, terminá tu turno con exactamente: [[VEGA_QUESTION]] <tu pregunta> [[/VEGA_QUESTION]] y detenete; las opciones van SIEMPRE como lista numerada (1., 2., ...) DENTRO del bloque, así Vega las muestra como botones; te respondo en el próximo mensaje.',
       'Cuando termines el trabajo de este módulo (o no queden tareas), terminá con: [[VEGA_DONE]] <resumen corto> [[/VEGA_DONE]]'
     );
 

@@ -23,7 +23,7 @@
  * objetivos. Los comandos son orquestación: si se piden desde el chat de Gizmo
  * se ejecutan en el Orquestador (el padre cambia de objetivo para ver la salida).
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import ConsoleDrawer from './ConsoleDrawer.vue';
 import ChatConversation from './ChatConversation.vue';
 import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
@@ -38,6 +38,11 @@ const GIZMO_TARGET = '__gizmo__';
 // Límites de adjuntos (espejo de los límites que aplica el bridge).
 const MAX_ATTACHMENTS = 3;
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+// Altura base del compositor (36px) y tope de crecimiento del textarea
+// (112px ≈ 5 líneas a `leading-5`, más el padding vertical): crece con el texto
+// y recién ahí scrollea.
+const COMPOSER_HEIGHT = '36px';
+const TEXTAREA_MAX_HEIGHT = 112;
 
 const props = defineProps({
   projects: {
@@ -468,9 +473,23 @@ function handleKeydown(event) {
   }
 }
 
-/** Refresca la paleta de comandos con el texto actual del compositor. */
+/** Refresca la paleta de comandos con el texto actual y ajusta el alto. */
 function handleComposerInput(event) {
+  autoGrow();
   updatePalette(event.target.value);
+}
+
+/**
+ * Ajusta el alto del textarea a su contenido, hasta un tope. Así arranca a la
+ * altura base de la fila y crece de forma prolija (~5 líneas) antes de scrollear.
+ */
+function autoGrow() {
+  const element = textarea.value;
+  if (!element) {
+    return;
+  }
+  element.style.height = 'auto';
+  element.style.height = `${Math.min(element.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
 }
 
 /** Envía la instrucción compuesta al objetivo actual. */
@@ -518,6 +537,12 @@ function submit() {
   text.value = '';
   clearAttachments();
   closePalette();
+  // Vuelve el textarea a su altura base tras vaciarlo.
+  nextTick(() => {
+    if (textarea.value) {
+      textarea.value.style.height = COMPOSER_HEIGHT;
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -887,7 +912,7 @@ function passToAnother(projectId) {
           rows="1"
           placeholder="Escribí una instrucción... (Enter envía, Shift+Enter salta de línea)"
           aria-label="Instrucción para OpenCode"
-          class="console-font h-9 min-w-0 flex-1 resize-none overflow-y-auto rounded border border-sky/70 bg-white px-2 py-1.5 text-xs leading-5 text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
+          class="console-font h-9 max-h-28 min-w-0 flex-1 resize-none overflow-y-auto rounded border border-sky/70 bg-white px-2 py-1.5 text-xs leading-5 text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
           @keydown="handleKeydown"
           @input="handleComposerInput"
           @paste="handlePaste"
