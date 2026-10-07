@@ -202,21 +202,34 @@ await step('busy-check: rechaza una segunda ejecución del mismo objetivo', asyn
   A.calls[4].child.emit('exit', 0, null);
 });
 
-await step('__main__ no consume cupo: el límite sigue aplicando a proyectos reales', async () => {
+await step('cola: el límite ya no rechaza; la 2ª ejecución espera cupo y arranca FIFO', async () => {
   const B = createRecordingSpawn();
   const pmB = new ProcessManager({ maxConcurrency: 1, spawnFn: B.spawnFn });
 
   const real1 = await pmB.runPrompt({ projectId: 'real-1', cwd: PROJECT_CWD, message: 'uno' });
   assert.equal(real1.ok, true, `runPrompt falló: ${real1.error}`);
+  assert.equal(B.calls.length, 1);
   assert.equal(pmB.activeCount(), 1);
 
   const main = await pmB.runPrompt({ projectId: MAIN_TARGET, cwd: WORKSPACE, message: 'main' });
   assert.equal(main.ok, true, `runPrompt falló: ${main.error}`);
   assert.equal(pmB.activeCount(), 1, '__main__ no debe sumar al cupo');
 
+  // Sin cupo: NO se rechaza; la ejecución queda en cola.
   const real2 = await pmB.runPrompt({ projectId: 'real-2', cwd: PROJECT_CWD, message: 'dos' });
-  assert.equal(real2.ok, false);
-  assert.match(real2.error, /Concurrency limit/);
+  assert.equal(real2.ok, true, 'no se rechaza por cupo: queda en cola');
+  assert.equal(real2.queued, true);
+  assert.equal(B.calls.length, 2, 'real-2 todavía no lanzó su proceso');
+  assert.equal(pmB.activeCount(), 2, 'ambas cámaras quedan visibles en la grilla');
+
+  // Al terminar real-1, real-2 arranca SOLO (liberación de cupo + FIFO).
+  B.calls[0].child.emit('exit', 0, null);
+  assert.equal(B.calls.length, 3, 'real-2 arranca al liberarse el cupo');
+  assert.equal(B.calls[2].args.at(-1), 'dos');
+
+  // Limpieza: cerramos el turno del orquestador y el de real-2.
+  B.calls[1].child.emit('exit', 0, null);
+  B.calls[2].child.emit('exit', 0, null);
 });
 
 await step('adjuntos: rechaza más de 3 y archivos de más de ~8 MB', async () => {
