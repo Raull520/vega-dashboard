@@ -11,8 +11,12 @@
  */
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 
-// Puerto donde escucha el bridge. Debe coincidir con bridge/server.js.
+// Puerto donde escucha el bridge en desarrollo. Debe coincidir con bridge/server.js.
 const WS_PORT = 8787;
+// `import.meta.env.DEV` lo inyecta Vite: `true` bajo `vite dev`, y ausente en el
+// build de producción y en un entorno Node. Con optional chaining el módulo
+// sigue siendo importable fuera de Vite (por ejemplo en un test en Node).
+const IS_DEV = import.meta.env?.DEV === true;
 // Máximo de líneas de consola que guardamos por proyecto. Por defecto 200 (antes
 // 500); se puede sobrescribir desde localStorage['vega:maxLogLines'] con un
 // entero mayor que 0. Así el operador ajusta el historial sin recompilar.
@@ -53,12 +57,31 @@ function resolveHost() {
 }
 
 /**
- * Base HTTP del bridge, deducida del host de la página. Está a nivel de módulo
- * para poder ofrecer `fetchCommands()` sin abrir una conexión WebSocket (los
- * compositores de las cámaras lo usan y no deben crear su propio socket).
+ * Base HTTP del bridge. En desarrollo el frontend lo sirve Vite y el bridge
+ * escucha en `:8787`. En el build de producción el bridge sirve la interfaz en
+ * el MISMO origen, así que usamos `window.location.origin` y funciona con
+ * cualquier `PORT`. Está a nivel de módulo para poder ofrecer `fetchCommands()`
+ * sin abrir una conexión WebSocket (los compositores de las cámaras lo usan y
+ * no deben crear su propio socket).
  */
 function resolveHttpBase() {
+  if (!IS_DEV && typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
   return `http://${resolveHost()}:${WS_PORT}`;
+}
+
+/**
+ * URL del WebSocket del bridge. En desarrollo apunta a `:8787`; en el build de
+ * producción usa el MISMO origen que sirvió la página (mismo host y puerto),
+ * respetando `wss:` cuando la página corre bajo HTTPS.
+ */
+function resolveWsUrl() {
+  if (!IS_DEV && typeof window !== 'undefined' && window.location?.host) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+  return `ws://${resolveHost()}:${WS_PORT}/ws`;
 }
 
 /**
@@ -85,7 +108,7 @@ export async function fetchCommands() {
  */
 export function useBridge() {
   const host = resolveHost();
-  const wsUrl = `ws://${host}:${WS_PORT}/ws`;
+  const wsUrl = resolveWsUrl();
   const httpBase = resolveHttpBase();
 
   // Estado reactivo compartido con los componentes.
