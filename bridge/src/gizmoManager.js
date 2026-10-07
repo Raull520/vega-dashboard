@@ -32,6 +32,7 @@ import { scanProjects, slugifyPath } from './scanner.js';
 import { fetchGizmoTasksDetailed } from './gizmo.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
 import { getModelChoice, setModelChoice } from './moduleModels.js';
+import { createRunLimiter } from './runLimiter.js';
 
 // Comando base de OpenCode. Se puede sobreescribir con la variable OPENCODE_BIN.
 const OPENCODE_BIN = process.env.OPENCODE_BIN || 'opencode';
@@ -289,14 +290,16 @@ export class GizmoManager extends EventEmitter {
    *   Por defecto usa el spawn real; los tests pasan una falsa para inspeccionar
    *   los argumentos sin lanzar procesos de verdad.
    * @param {object} [options.limiter] Limitador de ejecuciones COMPARTIDO con el
-   *   ProcessManager. En este slice solo se guarda la inyección; el gating de
-   *   los turnos de Gizmo llega en un cambio posterior.
+   *   ProcessManager: gatea los turnos de Gizmo con el mismo presupuesto de
+   *   procesos que las cámaras. Si no se inyecta uno, creamos uno SIN límite
+   *   (comportamiento previo), para no gatear de más en usos aislados/tests.
    */
   constructor({ spawnFn = spawnCommand, limiter = null } = {}) {
     super();
     this.spawnFn = spawnFn;
-    // Limitador compartido (cupos de proceso). Aún no se usa para gatear turnos.
-    this.limiter = limiter;
+    // Limitador compartido (cupos de proceso). `server.js` inyecta uno ÚNICO; si
+    // no, `max: 0` = sin límite, que preserva el comportamiento previo.
+    this.limiter = limiter || createRunLimiter({ max: 0 });
     /**
      * Mapa projectId -> worker.
      * @type {Map<string, {
@@ -313,8 +316,12 @@ export class GizmoManager extends EventEmitter {
      *     buffer: string,
      *     stderrBuffer: string,
      *     stopping: boolean,
-     *     turnText: string
-     *   }
+     *     turnText: string,
+     *     tempFiles: string[],
+     *     limited: boolean,
+     *     released: boolean
+     *   },
+     *   pending: null | { cancel: () => boolean }
      * }>}
      */
     this.workers = new Map();
@@ -486,8 +493,9 @@ export class GizmoManager extends EventEmitter {
   }
 
   /**
-   * Detiene el worker de un módulo: mata el proceso (best-effort) y lo deja en
-   * `done`. Devuelve `{ ok: false }` si el módulo no existe.
+   * Detiene el worker de un módulo: cancela su turno si todavía esperaba cupo,
+   * mata el proceso en curso (best-effort) y lo deja en `done`. Devuelve
+   * `{ ok: false }` si el módulo no existe.
    *
    * @param {string} projectId
    */
@@ -496,6 +504,10 @@ export class GizmoManager extends EventEmitter {
     if (!worker) {
       return { ok: false, error: `Module ${projectId} is not tracked` };
     }
+
+    // Si el turno todavía esperaba cupo, lo sacamos de la cola: no debe arrancar
+    // después de que el usuario lo detuvo.
+    this.#cancelPending(worker);
 
     if (worker.run) {
       worker.run.stopping = true;
@@ -516,8 +528,9 @@ export class GizmoManager extends EventEmitter {
   /**
    * Empieza una conversación NUEVA para un objetivo: olvida la sesión de
    * opencode (el próximo turno crea una sesión limpia) y limpia pregunta,
-   * resumen y error. Devuelve `{ ok: false }` si el objetivo no existe o está
-   * ocupado.
+   * resumen y error. Un turno en curso (`working`) se rechaza; un turno que solo
+   * esperaba cupo (`queued`) se CANCELA y se resetea, así no arranca después.
+   * Devuelve `{ ok: false }` solo si el objetivo está en curso.
    *
    * @param {string} targetId
    */
@@ -527,9 +540,12 @@ export class GizmoManager extends EventEmitter {
       // No hay nada que resetear todavía: el próximo turno nace limpio igual.
       return { ok: true };
     }
-    if (worker.status === GIZMO_STATE.WORKING || worker.status === GIZMO_STATE.QUEUED) {
+    // Un turno en curso no se puede resetear (no lo matamos acá).
+    if (worker.status === GIZMO_STATE.WORKING) {
       return { ok: false, error: 'Gizmo is busy on this target' };
     }
+    // Un turno que solo espera cupo se cancela: resetearlo lo abandona.
+    this.#cancelPending(worker);
     worker.sessionId = null;
     worker.question = null;
     worker.summary = null;
@@ -856,14 +872,6 @@ export class GizmoManager extends EventEmitter {
   }
 
   /**
-   * Lanza un turno de `opencode run` para el worker.
-   *
-   * @param {object} worker
-   * @param {string} message Mensaje del turno.
-   * @param {string|null} sessionId Sesión a continuar (null = nueva).
-   * @param {string[]} [files] Rutas temporales de adjuntos (se borran al salir).
-   */
-  /**
    * Modelo/variante con el que nace un worker: la elección guardada para ese
    * objetivo si existe, si no el default del agente Gizmo.
    */
@@ -875,21 +883,36 @@ export class GizmoManager extends EventEmitter {
     return getGizmoModel();
   }
 
+  /**
+   * Lanza un turno de `opencode run` para el worker, sujeto al limitador de
+   * cupos COMPARTIDO con las cámaras.
+   *
+   * Si hay cupo, el turno arranca ya y el worker pasa a `working`. Si NO hay
+   * cupo, el worker PERMANECE en `queued` (no pasa a `working` hasta que le toque
+   * un cupo) y arranca solo cuando otro turno libera el suyo. `stop`/`reset`
+   * cancelan el ticket pendiente para que un worker detenido no arranque después.
+   *
+   * @param {object} worker
+   * @param {string} message Mensaje del turno.
+   * @param {string|null} sessionId Sesión a continuar (null = nueva).
+   * @param {string[]} [files] Rutas temporales de adjuntos (se borran al salir).
+   */
   #launch(worker, message, sessionId, files = []) {
-    // Estado por turno: texto acumulado y buffer de la línea parcial.
+    // Estado por turno: texto acumulado y buffer de la línea parcial. `limited`
+    // marca que el turno ocupa un cupo del limitador; `released` evita liberarlo
+    // dos veces si el proceso emite 'error' y 'exit'.
     const run = {
       child: null,
       buffer: '',
       stderrBuffer: '',
       stopping: false,
       turnText: '',
-      tempFiles: files
+      tempFiles: files,
+      limited: false,
+      released: false
     };
-    worker.run = run;
-    worker.status = GIZMO_STATE.WORKING;
     worker.question = null;
     worker.error = null;
-    this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId || undefined }));
 
     // Armamos los argumentos. IMPORTANTE (orden): `--file` es un array "greedy"
     // en el parser de opencode: consume lo que sigue hasta el próximo flag. Por
@@ -911,6 +934,39 @@ export class GizmoManager extends EventEmitter {
     }
     args.push('--format', 'json', message);
 
+    // Gate del cupo: el limitador llama a `#startTurn` ya (si hay lugar) o cuando
+    // se libere un cupo (si el worker queda esperando en la cola FIFO).
+    const { started, cancel } = this.limiter.enqueue(() => {
+      run.limited = true;
+      this.#startTurn(worker, run, args);
+    });
+
+    if (started) {
+      // El limitador ya ejecutó `#startTurn`: el worker quedó `working`.
+      return;
+    }
+
+    // Sin cupo: el worker permanece visible en `queued` (el mismo estado que ya
+    // usaba) hasta que el limitador lo arranque. Guardamos el ticket para poder
+    // cancelarlo si el worker se detiene o se resetea mientras espera.
+    worker.run = null;
+    worker.status = GIZMO_STATE.QUEUED;
+    worker.pending = { cancel };
+    this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId || undefined }));
+  }
+
+  /**
+   * Arranca de verdad un turno: marca el worker `working`, lanza `opencode run`
+   * y engancha sus eventos. Lo llama el limitador (ver `#launch`). Libera el
+   * cupo en TODAS las salidas (spawn fallido, error del proceso o exit), así un
+   * turno muerto no deja el cupo ocupado.
+   */
+  #startTurn(worker, run, args) {
+    worker.pending = null;
+    worker.run = run;
+    worker.status = GIZMO_STATE.WORKING;
+    this.emit('module', this.#modulePayload(worker, { sessionId: worker.sessionId || undefined }));
+
     let child;
     try {
       child = this.spawnFn({ command: OPENCODE_BIN, args, cwd: worker.cwd });
@@ -919,7 +975,8 @@ export class GizmoManager extends EventEmitter {
       worker.status = GIZMO_STATE.ERROR;
       worker.error = err.message;
       this.emit('module', this.#modulePayload(worker, { error: worker.error }));
-      cleanupFiles(files);
+      cleanupFiles(run.tempFiles || []);
+      this.#releaseRun(run);
       return;
     }
 
@@ -937,6 +994,7 @@ export class GizmoManager extends EventEmitter {
       worker.error = err.message;
       this.emit('module', this.#modulePayload(worker, { error: worker.error }));
       cleanupFiles(run.tempFiles || []);
+      this.#releaseRun(run);
     });
 
     child.on('exit', (code, signal) => {
@@ -947,8 +1005,38 @@ export class GizmoManager extends EventEmitter {
         .finally(() => {
           // Los adjuntos temporales se borran al terminar el turno.
           cleanupFiles(run.tempFiles || []);
+          // El cupo se libera SIEMPRE al terminar, aunque el worker se haya
+          // detenido o borrado: así el próximo de la cola puede arrancar.
+          this.#releaseRun(run);
         });
     });
+  }
+
+  /** Libera el cupo del limitador que ocupó un turno (una sola vez). */
+  #releaseRun(run) {
+    if (run.released) {
+      return;
+    }
+    run.released = true;
+    if (run.limited) {
+      this.limiter.release();
+    }
+  }
+
+  /**
+   * Cancela el ticket de un turno que todavía espera cupo (FIFO). No toca un
+   * turno ya arrancado (`cancel()` devuelve `false`). Se llama al detener o
+   * resetear para que un worker en `queued` no arranque después.
+   */
+  #cancelPending(worker) {
+    if (worker.pending) {
+      try {
+        worker.pending.cancel();
+      } catch {
+        // La cola ya lo había arrancado; no hay nada que cancelar.
+      }
+      worker.pending = null;
+    }
   }
 
   /**
