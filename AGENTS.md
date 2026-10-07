@@ -126,15 +126,27 @@ Requisitos: **Node.js 22+** (desarrollado en v22.14.0) y **npm 10+**.
 # 1) Instalar dependencias de bridge y frontend
 npm run install:all
 
-# 2) Terminal 1 — levantar el bridge (HTTP + WebSocket)
+# 2a) Modo liviano (recomendado): el bridge sirve la app compilada
+npm run build:frontend    # salida en frontend/dist/
+npm start                 # bridge en http://localhost:8787 sirviendo la UI
+# (o hacé doble clic en start-vega.cmd: compila si falta, arranca el bridge y
+#  abre el navegador por vos)
+
+# 2b) Modo desarrollo con Vite + HMR (opt-in), en dos terminales:
+# Terminal 1 — levantar el bridge (HTTP + WebSocket)
 npm run dev:bridge        # http://localhost:8787  (WebSocket: ws://localhost:8787/ws)
 
-# 3) Terminal 2 — levantar el frontend
+# Terminal 2 — levantar el frontend
 npm run dev:frontend      # http://localhost:5173
-
-# 4) Build de producción del frontend
-npm run build:frontend    # salida en frontend/dist/
 ```
+
+**Modo liviano (un solo proceso).** Al hacer `npm start` (o doble clic en
+`start-vega.cmd`) el bridge monta `express.static(frontend/dist)` y un *fallback*
+SPA hacia `dist/index.html` para cualquier GET que no sea `/api` ni `/ws`. Así la
+app y el WebSocket viven en el MISMO origen y NO hace falta un Vite residente.
+Las rutas `/api/*` y el upgrade `/ws` nunca quedan tapadas por los archivos
+estáticos. Si `frontend/dist` no existe (modo desarrollo sin build), el bridge no
+monta nada y Vite sigue sirviendo la interfaz.
 
 Puertos:
 
@@ -143,9 +155,11 @@ Puertos:
 | Bridge    | `8787`             | variable de entorno `PORT`      |
 | Frontend  | `5173`             | variable de entorno `VITE_PORT` |
 
-El frontend deduce el host del bridge a partir de la URL de la página
-(`window.location.hostname`), así funciona desde `localhost`, `127.0.0.1` o una
-IP de la red local sin configuración extra.
+El frontend deriva el origen del bridge según el modo: en desarrollo
+(`import.meta.env.DEV`) apunta a `:8787`, y en el build de producción usa el
+MISMO origen que sirvió la página (`window.location.host`), por lo que funciona
+con cualquier `PORT` y también desde `localhost`, `127.0.0.1` o una IP de la red
+local sin configuración extra.
 
 ## 5. Arquitectura y flujo de datos
 
@@ -231,7 +245,11 @@ elegidos pasan a la barra lateral y a la grilla de cámaras.
 `<iframe>`), así se evita el problema de sesiones compartidas por `localStorage`
 entre apps servidas por nginx. Tampoco hay botón *Activar/Desactivar* ni selector
 de concurrencia: cargar un módulo alcanza, y el bridge lo activa automáticamente
-cuando recibe un prompt. La concurrencia es **ilimitada por defecto** (`0`).
+cuando recibe un prompt. La **cola de ejecución de módulos** es aparte del estado
+visible: se ejecutan hasta `N` procesos `opencode` a la vez (por defecto **3**),
+y los prompts extra ESPERAN en una cola **FIFO** (con una línea `system`
+*"En espera de cupo…"*) hasta que un cupo se libera. Nunca se rechaza un módulo
+por capacidad. `MAX_CONCURRENCY=0` significa **sin límite**.
 
 **Persistencia (localStorage propio de Vega)**: `vega:modules` (objetos de los
 módulos cargados) y `vega:selectedModule` (id resaltado) se guardan en
@@ -591,9 +609,18 @@ viven las apps servidas por nginx.
   (lista `PROJECT_MARKERS`).
 - **¿Cómo funciona la concurrencia?** Ya no hay UI de concurrencia ni botón de
   activación: al cargar un módulo queda disponible y el bridge lo activa
-  automáticamente cuando recibe un prompt. El límite por defecto es **sin
-  límite** (`0`); se puede fijar al arrancar el bridge con la variable de
-  entorno `MAX_CONCURRENCY`, que alimenta `processManager.maxConcurrency`.
+  automáticamente cuando recibe un prompt. Un limitador COMPARTIDO
+  (`bridge/src/runLimiter.js`) acota el TOTAL de procesos `opencode` a la vez
+  (módulos y turnos de Gizmo juntos). El tope por defecto es **3**; los prompts
+  que lo superan ESPERAN en una cola **FIFO** y arrancan solos cuando se libera
+  un cupo (aviso `system` *"En espera de cupo…"* en la consola del módulo). No se
+  rechaza ningún módulo por capacidad. Se configura al arrancar el bridge con la
+  variable de entorno `MAX_CONCURRENCY`: `0` = **sin límite**, y un valor
+  ausente, vacío o inválido cae a `3` (no quita el tope en silencio).
+- **Tope de workers de Gizmo**: los turnos de trabajo de Gizmo usan el MISMO
+  limitador, así que nunca corren más de `N` procesos a la vez. Los workers que
+  no consiguen cupo quedan en el estado existente `queued` (*"En cola"*) y pasan
+  a `working` solos cuando un turno termina.
 - **¿Dónde se lanza OpenCode?** En `processManager.runPrompt`, que usa
   `spawnCommand` para arrancar `opencode run`.
 
