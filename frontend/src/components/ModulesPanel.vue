@@ -73,26 +73,31 @@ const emit = defineEmits(['work', 'add-modules']);
       <span class="truncate">{{ lastError }}</span>
     </p>
 
-    <!-- Módulos sin tareas: escanea el html y abre cámaras de los elegidos. -->
-    <div class="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
-      <UntaskedModulesPicker
-        v-if="scan"
-        :scan="scan"
-        :base-path="basePath"
-        :loaded-ids="loadedIds"
-        :connected="connected"
-        @add="emit('add-modules', $event)"
-      />
+    <!-- Dos columnas: "con tareas" a la izquierda y "sin tareas" a la derecha.
+         En pantallas angostas se apilan. Cada columna scrollea por su cuenta. -->
+    <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 lg:flex-row lg:overflow-hidden">
+      <!-- Columna izquierda: módulos con tareas de Gizmo (chips + Trabajar). -->
+      <div class="min-h-0 lg:flex-1 lg:overflow-y-auto">
+        <GizmoTaskPicker
+          v-if="fetchTasks"
+          :fetch-tasks="fetchTasks"
+          :connected="connected"
+          :busy="busy"
+          @work="emit('work', $event)"
+        />
+      </div>
 
-      <!-- Módulos con tareas de Gizmo (chips + Trabajar). -->
-      <GizmoTaskPicker
-        v-if="fetchTasks"
-        :fetch-tasks="fetchTasks"
-        :save-token="saveToken"
-        :connected="connected"
-        :busy="busy"
-        @work="emit('work', $event)"
-      />
+      <!-- Columna derecha: módulos sin tareas (escanea el html y abre cámaras). -->
+      <div class="min-h-0 lg:flex-1 lg:overflow-y-auto">
+        <UntaskedModulesPicker
+          v-if="scan"
+          :scan="scan"
+          :base-path="basePath"
+          :loaded-ids="loadedIds"
+          :connected="connected"
+          @add="emit('add-modules', $event)"
+        />
+      </div>
     </div>
   </div>
 </template>

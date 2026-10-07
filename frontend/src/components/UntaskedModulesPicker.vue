@@ -162,7 +162,7 @@ onMounted(refresh);
       </div>
 
       <!-- Lista de proyectos en grilla: aprovecha el ancho del panel. -->
-      <div class="mt-2 grid max-h-80 grid-cols-2 gap-1.5 overflow-y-auto pr-1 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+      <div class="mt-2 grid max-h-80 grid-cols-2 gap-1.5 overflow-y-auto pr-1 md:grid-cols-3 xl:grid-cols-4">
         <button
           v-for="project in filtered"
           :key="project.id"

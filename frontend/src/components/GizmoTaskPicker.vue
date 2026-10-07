@@ -271,7 +271,13 @@ onMounted(refresh);
 
       <!-- Una sección por entorno (DEMO | APP). En pantallas anchas van en dos
            columnas; si no, se apilan. El panel padre scrollea si hay mucho. -->
-      <div v-if="hasEnvironments" class="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
+      <!-- Los entornos se muestran en fila SOLO si ambos traen contenido. Si uno
+           falló o no tiene tareas, el que queda ocupa todo el ancho (sin hueco). -->
+      <div
+        v-if="hasEnvironments"
+        class="mt-2 grid grid-cols-1 gap-2"
+        :class="environments.length >= 2 ? 'lg:grid-cols-2' : ''"
+      >
         <section
           v-for="env in environments"
           :key="env.name"
