@@ -5,6 +5,7 @@
   "description": "Vega Dashboard — a local Operations Center with an Express/WebSocket bridge and a Vue 3 frontend.",
   "scripts": {
     "install:all": "npm --prefix bridge install && npm --prefix frontend install",
+    "start": "npm --prefix bridge run start",
     "dev:bridge": "npm --prefix bridge run dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "build:frontend": "npm --prefix frontend run build",
