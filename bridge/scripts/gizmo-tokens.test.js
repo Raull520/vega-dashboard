@@ -3,7 +3,8 @@
  * ---------------------------------------------------------------------------
  * Verifica la cadena de resolución de tokens de Gizmo sin tocar la API real ni
  * el store de producción:
- *  1. Prioridad env > store > valor por defecto (archivo).
+ *  1. Prioridad env > store; sin ninguno de los dos, el token es `null`
+ *     (ya NO hay token por defecto commiteado en el archivo del agente).
  *  2. set/get round-trip en el store (con inyección a `process.env`).
  *  3. `applyToEnv` NO pisa una variable de entorno externa.
  *  4. `tokenStatus` solo expone booleanos (nunca los valores de los tokens).
@@ -53,9 +54,9 @@ const { getStoredToken, setStoredToken, applyToEnv, tokenStatus } = await import
 );
 const { resolveToken } = await import('../src/gizmo.js');
 
-step('prioridad: sin env ni store, gana el valor por defecto del archivo', () => {
+step('prioridad: sin env ni store, el token resuelto es null (no hay default)', () => {
   delete process.env.GIZMO_APP_TOKEN;
-  assert.equal(resolveToken('APP', 'file-app'), 'file-app');
+  assert.equal(resolveToken('APP'), null);
 });
 
 step('set/get: guarda y recupera el token del store', () => {
@@ -67,16 +68,16 @@ step('set/get: guarda y recupera el token del store', () => {
   assert.equal(process.env.GIZMO_APP_TOKEN, 'store-app');
 });
 
-step('prioridad: el store gana sobre el valor por defecto del archivo', () => {
+step('prioridad: el store gana cuando no hay variable de entorno', () => {
   delete process.env.GIZMO_APP_TOKEN;
-  assert.equal(resolveToken('APP', 'file-app'), 'store-app');
+  assert.equal(resolveToken('APP'), 'store-app');
 });
 
-step('prioridad: la variable de entorno gana sobre el store y el archivo', () => {
+step('prioridad: la variable de entorno gana sobre el store', () => {
   const res = setStoredToken('DEMO', 'store-demo');
   assert.equal(res.ok, true);
   assert.equal(process.env.GIZMO_DEMO_TOKEN, 'external-demo');
-  assert.equal(resolveToken('DEMO', 'file-demo'), 'external-demo');
+  assert.equal(resolveToken('DEMO'), 'external-demo');
 });
 
 step('applyToEnv: NO pisa una variable de entorno externa', () => {

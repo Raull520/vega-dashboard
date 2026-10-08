@@ -35,6 +35,7 @@ import { spawnCommand } from './spawnCommand.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
 import { parseSlashCommand } from './commands.js';
 import { createRunLimiter } from './runLimiter.js';
+import { isThoughtLine } from './logClassify.js';
 
 // Cualquier línea que mencione gentle-ai se marca como stream "gentle".
 const GENTLE_PATTERN = /gentle-?ai/i;
@@ -530,10 +531,12 @@ export class ProcessManager extends EventEmitter {
 
   /** Emite una línea y detecta si pertenece a gentle-ai. */
   #emitLine(projectId, stream, line, camera) {
+    // Prioridad: pensamiento (razonamiento/tool call) → gentle-ai → stream base.
     const isGentle = GENTLE_PATTERN.test(line);
+    const classified = isThoughtLine(line) ? 'thought' : isGentle ? 'gentle' : stream;
     this.emit('log', {
       projectId,
-      stream: isGentle ? 'gentle' : stream,
+      stream: classified,
       line,
       ts: Date.now()
     });

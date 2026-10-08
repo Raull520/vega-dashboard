@@ -26,6 +26,7 @@ import cors from 'cors';
 import { scanProjects } from './src/scanner.js';
 import { fetchGizmoTasks, validateToken } from './src/gizmo.js';
 import { applyToEnv, setStoredToken, tokenStatus } from './src/gizmoTokens.js';
+import { syncGizmoAgent } from './src/gizmoAgent.js';
 import { listSessions, exportSessionMessages, deleteSession } from './src/sessions.js';
 import { listCommands } from './src/commands.js';
 import { readModelCatalog } from './src/models.js';
@@ -63,17 +64,17 @@ function isLocalOrigin(origin) {
 
 /**
  * Parsea `MAX_CONCURRENCY` a prueba de errores:
- *  - ausente, vacía o no numérica → 3 (valor por defecto).
+ *  - ausente, vacía o no numérica → 1 (valor por defecto).
  *  - `0` explícito → sin límite.
  * Así un typo (por ejemplo `MAX_CONCURRENCY=abc`) ya NO quita el límite en
  * silencio, que era el problema del viejo `Number(env) || 0`.
  */
 function parseMaxConcurrency(raw) {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return 3;
+    return 1;
   }
   const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 3;
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 1;
 }
 
 // Límite de ejecuciones simultáneas (cupos). 0 = sin límite.
@@ -83,6 +84,20 @@ const DEFAULT_MAX_CONCURRENCY = parseMaxConcurrency(process.env.MAX_CONCURRENCY)
 // procesos hijos de `opencode` heredan el token vigente (la variable externa,
 // si existe, siempre gana). Reemplazar un token vuelve a llamar a applyToEnv().
 applyToEnv();
+
+// Sincronizamos el agente Gizmo del repo al directorio global de opencode en
+// cada arranque (namespaced `vega-gizmo.md`, idempotente). Es BEST-EFFORT: si
+// falla, lo avisamos y seguimos; el bridge nunca se cae por esto.
+const agentSync = syncGizmoAgent();
+if (agentSync.ok) {
+  console.log(
+    agentSync.installed
+      ? `[vega-bridge] Agente Gizmo sincronizado en ${agentSync.target}`
+      : `[vega-bridge] Agente Gizmo ya al día en ${agentSync.target}`
+  );
+} else {
+  console.warn(`[vega-bridge] No se pudo sincronizar el agente Gizmo: ${agentSync.error}`);
+}
 
 const app = express();
 // CORS restringido a orígenes locales: el frontend (otro puerto en desarrollo)

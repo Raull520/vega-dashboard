@@ -6,46 +6,51 @@
  * pendientes y devolver un resumen agregado por entorno y por módulo.
  *
  * IMPORTANTE (seguridad): las URLs (incluyen correos personales) y los tokens
- * NUNCA se escriben en este archivo ni se imprimen en logs. Las URLs y el token
- * por defecto se leen en runtime del archivo del agente Gizmo (`agents/gizmo.md`
- * instalado en el directorio global); el token VIVO puede venir de una variable
- * de entorno o del store local (gitignored), que siempre ganan al default.
+ * NUNCA se escriben en este archivo ni se imprimen en logs. Las URLs se leen en
+ * runtime del archivo del agente Gizmo del repo (`agents/gizmo.md`); el token
+ * VIVO viene de una variable de entorno o del store local (gitignored). Ya NO
+ * hay token por defecto commiteado en el archivo del agente.
  */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { getStoredToken } from './gizmoTokens.js';
+
+// Ruta del agente del repo, resuelta desde la ubicación de este módulo
+// (`bridge/src` → `../../agents/gizmo.md`). Es la única fuente de las URLs.
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_AGENT_FILE = path.join(here, '..', '..', 'agents', 'gizmo.md');
 
 // Estados de tarea que Gizmo considera "pendientes" y que pedimos a la API.
 const REQUESTED_STATUSES = ['PENDING', 'FAILED_TESTING'];
 
 /**
  * Resuelve la ruta del archivo del agente Gizmo. Se puede forzar con la
- * variable de entorno GIZMO_AGENT_FILE; si no, se usa la ruta convencional
- * dentro del home del usuario.
+ * variable de entorno GIZMO_AGENT_FILE; si no, se usa el agente del repo
+ * (`agents/gizmo.md`), que la app auto-sincroniza como `vega-gizmo.md`.
  */
 function resolveAgentFile() {
   if (process.env.GIZMO_AGENT_FILE) {
     return process.env.GIZMO_AGENT_FILE;
   }
-  return path.join(os.homedir(), '.config', 'opencode', 'agent', 'gizmo.md');
+  return DEFAULT_AGENT_FILE;
 }
 
 /**
  * Resuelve el token efectivo de un entorno con la cadena de prioridad
- * `env -> store -> parsedAgentToken`:
+ * `env -> store` (ya NO hay token por defecto en el archivo del agente):
  *   1. la variable de entorno (override externo o valor inyectado por el store);
  *   2. el token del store local (gitignored);
- *   3. el valor por defecto parseado del archivo del agente.
+ *   3. `null` si no hay ninguno (el entorno se reportará como configuración
+ *      incompleta).
  *
  * @param {'DEMO'|'APP'} name
- * @param {string|null} parsedToken token por defecto leído del archivo
  * @returns {string|null}
  */
-export function resolveToken(name, parsedToken) {
+export function resolveToken(name) {
   const fromEnv = name === 'DEMO' ? process.env.GIZMO_DEMO_TOKEN : process.env.GIZMO_APP_TOKEN;
-  return fromEnv || getStoredToken(name) || parsedToken || null;
+  return fromEnv || getStoredToken(name) || null;
 }
 
 /**
@@ -69,23 +74,20 @@ async function resolveEnvironments() {
   }
 
   // URLs de tareas entre backticks que contengan `my_tasks` (la primera es
-  // DEMO y la segunda APP, según el orden del archivo).
+  // DEMO y la segunda APP, según el orden del archivo). Los tokens ya NO se
+  // parsean del archivo: vienen del entorno o del store.
   const urls = [...raw.matchAll(/`([^`]*my_tasks[^`]*)`/g)].map((match) => match[1]);
-
-  // Tokens declarados como `token DEMO: \`...\`` y `token APP: \`...\``.
-  const parsedDemoToken = (raw.match(/token\s+DEMO\s*:\s*`([^`]+)`/i) || [])[1] || null;
-  const parsedAppToken = (raw.match(/token\s+APP\s*:\s*`([^`]+)`/i) || [])[1] || null;
 
   return [
     {
       name: 'DEMO',
       url: urls[0] || null,
-      token: resolveToken('DEMO', parsedDemoToken)
+      token: resolveToken('DEMO')
     },
     {
       name: 'APP',
       url: urls[1] || null,
-      token: resolveToken('APP', parsedAppToken)
+      token: resolveToken('APP')
     }
   ];
 }

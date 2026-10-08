@@ -6,7 +6,7 @@
  *     y el primer turno inyecta el arranque (ruta base + regla dura de no commit).
  *  2. Un segundo mensaje de `__gizmo__` con sesión ya conocida NO reinyecta el
  *     arranque: se manda solo el texto.
- *  3. Un proyecto de módulo sigue lanzando `--agent gizmo`.
+ *  3. Un proyecto de módulo sigue lanzando `--agent vega-gizmo`.
  *
  * Usa un `spawnFn` falso (mismo patrón que fake-opencode.test.js): captura los
  * argumentos sin lanzar procesos reales. Para no consultar la API real de
@@ -114,11 +114,11 @@ await step('segundo turno __gizmo__ con sesión: NO reinyecta el arranque', asyn
   await flush();
 });
 
-await step('proyecto de módulo: sigue usando --agent gizmo', async () => {
+await step('proyecto de módulo: sigue usando --agent vega-gizmo', async () => {
   const result = await manager.chat('movilnet-seller', { cwd: MODULE_CWD, message: 'hola módulo' });
   assert.equal(result.ok, true, `chat falló: ${result.error}`);
   assert.equal(R.calls.length, 3);
-  assert.deepEqual(R.calls[2].args.slice(0, 3), ['run', '--agent', 'gizmo']);
+  assert.deepEqual(R.calls[2].args.slice(0, 3), ['run', '--agent', 'vega-gizmo']);
   assert.equal(R.calls[2].cwd, MODULE_CWD);
   R.calls[2].child.emit('exit', 0, null);
   await flush();

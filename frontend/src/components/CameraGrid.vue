@@ -56,9 +56,10 @@ const props = defineProps({
 
 const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove', 'change-model']);
 
-// Columnas balanceadas según la cantidad de módulos: 1->1, 2->2, 3->2, 4->2,
-// 5->3, 6->3, 9->3. Así 4 módulos forman una cruz 2x2 equilibrada.
-const columns = computed(() => Math.max(1, Math.ceil(Math.sqrt(props.modules.length || 1))));
+// Columnas FIJAS: siempre 2 por fila (los módulos extra bajan con scroll), sin
+// importar el tamaño de la pantalla. Con un único módulo usamos 1 columna para
+// no dejar media pantalla vacía.
+const columns = computed(() => (props.modules.length >= 2 ? 2 : 1));
 
 // Estilo de la grilla: columnas calculadas y filas que reparten el alto.
 const gridStyle = computed(() => ({

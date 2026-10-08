@@ -16,12 +16,20 @@
  *
  * Salida esperada de `opencode run --format json`: JSONL (un objeto JSON por
  * línea) con `type`, `timestamp`, `sessionID` y `part`. De `part.text` sale el
- * texto del turno; el resto de los tipos se ignora (solo se reenvían como log
- * las líneas que no parseen).
+ * texto del turno; las partes `reasoning` y `tool` se emiten como stream
+ * `thought` (bloque colapsable "Pensamiento") y una tool que falla agrega una
+ * línea VISIBLE `system` (ver `gizmoParts.js`). Las líneas que no parsean se
+ * reenvían como log.
+ *
+ * Reporte de errores: un turno que termina sin texto ni marcador, un exit
+ * no-cero, un spawn/child fallido o un objetivo ocupado dejan una línea
+ * visible (`stream: 'system'`) además del estado `error`.
  *
  * Eventos emitidos:
- *  - 'module' { projectId, state, sessionId?, question?, summary?, error? }
- *  - 'log'    { projectId, stream, line, ts }
+ *  - 'module'   { projectId, state, sessionId?, question?, summary?, error? }
+ *  - 'log'      { projectId, stream, line, ts }
+ *  - 'subagent' { targetId, key, sessionId, description, subagentType, model,
+ *                 status, start, end, output }
  */
 import { EventEmitter } from 'node:events';
 import { promises as fs, readFileSync } from 'node:fs';
@@ -33,6 +41,7 @@ import { fetchGizmoTasksDetailed } from './gizmo.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
 import { getModelChoice, setModelChoice } from './moduleModels.js';
 import { createRunLimiter } from './runLimiter.js';
+import { thoughtLineForPart, toolErrorLine, subagentFromPart } from './gizmoParts.js';
 
 // Comando base de OpenCode. Se puede sobreescribir con la variable OPENCODE_BIN.
 const OPENCODE_BIN = process.env.OPENCODE_BIN || 'opencode';
@@ -41,15 +50,16 @@ const OPENCODE_BIN = process.env.OPENCODE_BIN || 'opencode';
 // Modelo y variante efectivos del agente Gizmo (solo lectura, nunca tokens).
 //
 // Por qué acá y no en la salida del proceso: verificado que el JSONL de
-// `opencode run --format json` solo emite eventos `step_start`, `text` y
-// `step_finish`; su `part` NO trae `modelID`/`providerID`/`model`. Como el
+// `opencode run --format json` emite `step_start`, `text`, `tool_use`,
+// `reasoning` (con `--thinking`) y `step_finish`; su `part` NO trae
+// `modelID`/`providerID`/`model`. Como el
 // modelo no viaja por el stream, lo resolvemos estáticamente desde la
 // configuración de opencode y lo adjuntamos a cada evento `module`.
 //
 // Precedencia (env > agente > frontmatter > config global > agente por defecto):
 //   1. Variables `VEGA_GIZMO_MODEL` / `VEGA_GIZMO_VARIANT`.
-//   2. `agent.<VEGA_GIZMO_AGENT= gizmo>.model` / `.variant` en opencode.json.
-//   3. Frontmatter de `~/.config/opencode/agent/gizmo.md`.
+//   2. `agent.<VEGA_GIZMO_AGENT= vega-gizmo>.model` / `.variant` en opencode.json.
+//   3. Frontmatter de `~/.config/opencode/agent/vega-gizmo.md` (auto-sincronizado).
 //   4. `model` / `variant` de nivel superior del config.
 //   5. `model` del `default_agent` (para el modelo) y `default` (variante).
 // La variante cae a `default` cuando hay modelo pero ninguna la fija, que es lo
@@ -170,7 +180,7 @@ function getGizmoModel() {
     readJsonConfigSync(path.join(configDir, 'opencode.jsonc'))
   ].filter(Boolean);
 
-  const agentName = process.env.VEGA_GIZMO_AGENT || 'gizmo';
+  const agentName = process.env.VEGA_GIZMO_AGENT || 'vega-gizmo';
   const findAgent = (name) => {
     if (!name) {
       return {};
@@ -223,19 +233,19 @@ export const GIZMO_STATE = Object.freeze({
 // Objetivo virtual del chat PRINCIPAL de Vega. Es el único objetivo que corre
 // como orquestador (`gentle-orchestrator`) con el contexto de Gizmo inyectado en
 // el primer turno de cada sesión. Los proyectos de módulo siguen usando el agente
-// `gizmo` sin cambios.
+// `vega-gizmo` sin cambios.
 export const MAIN_CHAT_TARGET = '__gizmo__';
 
 /**
  * Resuelve el agente de un chat según el objetivo: el orquestador de Gentle-ai
- * para el chat principal (`__gizmo__`) y `gizmo` para los módulos.
+ * para el chat principal (`__gizmo__`) y `vega-gizmo` para los módulos.
  * Se puede sobreescribir con `VEGA_MAIN_CHAT_AGENT` / `VEGA_GIZMO_AGENT`.
  */
 function resolveChatAgent(targetId) {
   if (targetId === MAIN_CHAT_TARGET) {
     return process.env.VEGA_MAIN_CHAT_AGENT || 'gentle-orchestrator';
   }
-  return process.env.VEGA_GIZMO_AGENT || 'gizmo';
+  return process.env.VEGA_GIZMO_AGENT || 'vega-gizmo';
 }
 
 // Aviso de una sola línea: en headless no existe la herramienta `question`.
@@ -387,7 +397,7 @@ export class GizmoManager extends EventEmitter {
         name: name || projectId,
         // Un worker de trabajo edita un módulo; un worker de chat conversa.
         kind: 'worker',
-        // Agente del turno: los workers de módulo usan `gizmo`.
+        // Agente del turno: los workers de módulo usan `vega-gizmo`.
         agent: resolveChatAgent(projectId),
         status: GIZMO_STATE.QUEUED,
         sessionId: null,
@@ -465,7 +475,7 @@ export class GizmoManager extends EventEmitter {
         name: name || targetId,
         // Un worker de chat conversa con el usuario (no edita un módulo).
         kind: 'chat',
-        // Agente por objetivo: orquestador para el principal, `gizmo` para módulos.
+        // Agente por objetivo: orquestador para el principal, `vega-gizmo` para módulos.
         agent: resolveChatAgent(targetId),
         // Un worker de chat nace `idle`: listo para el primer mensaje.
         status: 'idle',
@@ -488,6 +498,9 @@ export class GizmoManager extends EventEmitter {
     }
 
     if (worker.status === GIZMO_STATE.WORKING || worker.status === GIZMO_STATE.QUEUED) {
+      // Además del frame `error`, dejamos una línea visible en el chat para que
+      // el rechazo no pase inadvertido.
+      this.#emitSystemTo(targetId, '⚠ Gizmo está ocupado en este objetivo. Esperá a que termine el turno actual.');
       return { ok: false, error: 'Gizmo is busy on this target' };
     }
 
@@ -619,7 +632,7 @@ export class GizmoManager extends EventEmitter {
         cwd,
         name: name || targetId,
         kind: 'chat',
-        // Agente por objetivo: orquestador para el principal, `gizmo` para módulos.
+        // Agente por objetivo: orquestador para el principal, `vega-gizmo` para módulos.
         agent: resolveChatAgent(targetId),
         status: 'idle',
         sessionId: null,
@@ -1043,9 +1056,9 @@ export class GizmoManager extends EventEmitter {
     // en el parser de opencode: consume lo que sigue hasta el próximo flag. Por
     // eso los `--file` van ANTES de `--session`/`--format` y el mensaje queda al
     // final, detrás de un flag.
-    // run --agent <agente> [--model <m>] [--variant <v>] [--file <p>...] [--session <id>] --format json "<mensaje>"
-    // El agente es POR WORKER: orquestador para el chat principal, `gizmo` para módulos.
-    const args = ['run', '--agent', worker.agent || 'gizmo'];
+    // run --agent <agente> [--model <m>] [--variant <v>] [--file <p>...] [--session <id>] --thinking --format json "<mensaje>"
+    // El agente es POR WORKER: orquestador para el chat principal, `vega-gizmo` para módulos.
+    const args = ['run', '--agent', worker.agent || 'vega-gizmo'];
     if (worker.model) {
       args.push('--model', worker.model);
     }
@@ -1058,7 +1071,7 @@ export class GizmoManager extends EventEmitter {
     if (sessionId) {
       args.push('--session', sessionId);
     }
-    args.push('--format', 'json', message);
+    args.push('--thinking', '--format', 'json', message);
 
     // Gate del cupo: el limitador llama a `#startTurn` ya (si hay lugar) o cuando
     // se libere un cupo (si el worker queda esperando en la cola FIFO).
@@ -1100,6 +1113,7 @@ export class GizmoManager extends EventEmitter {
       worker.run = null;
       worker.status = GIZMO_STATE.ERROR;
       worker.error = err.message;
+      this.#emitSystem(worker, `⚠ No pude lanzar opencode: ${err.message}`);
       this.emit('module', this.#modulePayload(worker, { error: worker.error }));
       cleanupFiles(run.tempFiles || []);
       this.#releaseRun(run);
@@ -1118,6 +1132,7 @@ export class GizmoManager extends EventEmitter {
       worker.run = null;
       worker.status = GIZMO_STATE.ERROR;
       worker.error = err.message;
+      this.#emitSystem(worker, `⚠ Falló el proceso de opencode: ${err.message}`);
       this.emit('module', this.#modulePayload(worker, { error: worker.error }));
       cleanupFiles(run.tempFiles || []);
       this.#releaseRun(run);
@@ -1233,7 +1248,8 @@ export class GizmoManager extends EventEmitter {
       worker.sessionId = event.sessionID;
     }
 
-    // Solo nos interesa el texto del turno; el resto de los tipos se ignora.
+    // Texto del turno: se acumula para interpretar los marcadores y se emite
+    // línea por línea como charla (`gizmo`).
     if (event.type === 'text' && typeof event.part?.text === 'string') {
       run.turnText += event.part.text;
       for (const textLine of event.part.text.split(/\r?\n/)) {
@@ -1247,6 +1263,38 @@ export class GizmoManager extends EventEmitter {
           line: textLine,
           ts: Date.now()
         });
+      }
+    }
+
+    // Razonamiento y tool calls del camino JSON: se emiten como `thought` para
+    // que el chat los agrupe en el bloque colapsable "Pensamiento". El `part`
+    // del evento `text` vive en `event.part`; lo mismo aplica acá, con
+    // `event.part ?? event` por robustez ante variantes del emisor.
+    // `--thinking` hace que el stream JSON incluya las parts `reasoning`; sin él
+    // opencode solo emite `text`/`tool_use`/`step_*` y el razonamiento no llega.
+    if (event.type === 'reasoning' || event.type === 'tool_use' || event.type === 'tool') {
+      const part = event.part ?? event;
+      const thoughtLine = thoughtLineForPart(part);
+      if (thoughtLine) {
+        this.emit('log', {
+          projectId: worker.projectId,
+          stream: 'thought',
+          line: thoughtLine,
+          ts: Date.now()
+        });
+      }
+      // Una tool que FALLÓ no debe quedar oculta en el bloque colapsable: se
+      // reporta ADEMÁS con una línea visible de sistema.
+      const errorLine = toolErrorLine(part);
+      if (errorLine) {
+        this.#emitSystem(worker, errorLine);
+      }
+      // Delegaciones a subagentes (tool `task`): se emite un evento estructurado
+      // en CADA actualización de estado (running → completed/error), y el
+      // frontend hace upsert por `key`. No reemplaza la línea `thought` de arriba.
+      const subagent = subagentFromPart(part, worker.projectId);
+      if (subagent) {
+        this.emit('subagent', subagent);
       }
     }
 
@@ -1384,11 +1432,20 @@ export class GizmoManager extends EventEmitter {
       return;
     }
 
-    // Sin marcadores: el turno terminó. Si el proceso falló y no hubo texto,
-    // lo reportamos como error.
-    if (code !== 0 && !text) {
+    // Sin marcadores de finalización (question/done/work): el turno terminó.
+    // Nunca lo dejamos en silencio: un exit no-cero o una respuesta vacía se
+    // reportan como error VISIBLE en el chat, además del estado `error`.
+    const hasText = text.trim() !== '';
+    if (code !== 0) {
       worker.status = GIZMO_STATE.ERROR;
       worker.error = `opencode exit ${code}`;
+      this.#emitSystem(worker, `⚠ El turno terminó con error (exit ${code}).`);
+    } else if (!hasText) {
+      // Exit 0 pero sin texto ni marcador: el modelo no respondió (por ejemplo,
+      // solo razonó y llamó tools). No puede quedar en silencio.
+      worker.status = GIZMO_STATE.ERROR;
+      worker.error = 'El modelo terminó sin responder';
+      this.#emitSystem(worker, '⚠ El modelo terminó sin responder. Revisá la sesión o reintentá.');
     } else {
       worker.status = GIZMO_STATE.DONE;
     }

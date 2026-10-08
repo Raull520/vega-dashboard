@@ -96,6 +96,8 @@ export function createWsHub({ server, processManager, scan, gizmoManager, isOrig
     gizmoManager.on('log', (payload) => queueLog(payload));
     // Targets resueltos: el frontend levanta un proyecto por módulo.
     gizmoManager.on('targets', (payload) => broadcast('gizmo:targets', payload));
+    // Delegaciones a subagentes (tool `task`): estado + respuesta por `key`.
+    gizmoManager.on('subagent', (payload) => broadcast('subagent', payload));
   }
 
   /** Procesa un mensaje entrante del frontend. */

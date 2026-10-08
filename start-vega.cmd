@@ -24,13 +24,9 @@ if not exist "frontend\dist\index.html" (
   )
 )
 
-REM Instalar el agente Gizmo global solo si falta (primer clon en esta PC).
-if not exist "%USERPROFILE%\.config\opencode\agent\gizmo.md" (
-  echo [vega] Instalando el agente Gizmo con npm run setup:gizmo...
-  call npm run setup:gizmo
-)
-
 REM Levantar el bridge en su propia ventana, asi este script no queda bloqueado.
+REM El bridge auto-sincroniza el agente Gizmo (vega-gizmo.md) al arrancar, asi
+REM que no hace falta instalarlo aca.
 echo [vega] Iniciando el bridge en %VEGA_URL% ...
 start "Vega Bridge" cmd /k "npm start"
 

@@ -7,6 +7,8 @@
  *  - `user`   → burbuja a la derecha (lo que escribió el usuario).
  *  - `gizmo`  → burbuja a la izquierda (el texto de Gizmo, con formato suave).
  *  - `system` → línea centrada y atenuada (mensajes de ciclo de vida).
+ *  - `thought` → bloque colapsable "Pensamiento" (razonamiento/tool calls),
+ *    visible siempre, sin depender de `showDebug`.
  *  - `debug`/`stdout`/`stderr` → detalle atenuado, visible solo con `showDebug`.
  *
  * Los mensajes consecutivos del mismo stream se funden en una sola burbuja
@@ -27,6 +29,7 @@
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import { extractNumberedOptions, formatMessageHtml, isFreeTextOption, stripAnsi } from '../utils/messageFormat.js';
+import ThoughtBlock from './ThoughtBlock.vue';
 
 const props = defineProps({
   // Lista de entradas `{ stream, line, ts }` del objetivo actual.
@@ -89,17 +92,24 @@ function collapseLines(lines) {
  */
 const groups = computed(() => {
   const result = [];
+  // Marca si una línea de detalle OCULTA cortó la corrida de `thought` actual.
+  // Solo afecta a `thought`: dos pensamientos separados por una línea de detalle
+  // no deben fundirse en un único bloque. El resto de streams conserva su
+  // comportamiento (se funden por stream como siempre).
+  let breakThoughtRun = false;
   for (const message of props.messages) {
     const stream = message?.stream || 'stdout';
     if (DETAIL_STREAMS.includes(stream) && !props.showDebug) {
+      breakThoughtRun = true;
       continue;
     }
     const line = stripAnsi(message.line);
     const incoming = Array.isArray(message.attachments) ? message.attachments : [];
     const last = result[result.length - 1];
+    const mergesThought = stream === 'thought' && breakThoughtRun;
     // Los mensajes del usuario NO se funden entre sí: cada envío es una burbuja
     // propia (estilo WhatsApp). El resto de streams sí se agrupa por bloque.
-    if (last && last.stream === stream && stream !== 'user') {
+    if (last && last.stream === stream && stream !== 'user' && !mergesThought) {
       last.lines.push(line);
       if (incoming.length > 0) {
         last.attachments = [...(last.attachments || []), ...incoming];
@@ -107,6 +117,7 @@ const groups = computed(() => {
     } else {
       result.push({ stream, lines: [line], ts: message.ts, attachments: [...incoming] });
     }
+    breakThoughtRun = false;
   }
   return result.map((group) =>
     DETAIL_STREAMS.includes(group.stream)
@@ -348,6 +359,13 @@ watch(
       >
         <span class="console-font whitespace-pre-wrap break-words">{{ group.lines.join('\n') }}</span>
       </p>
+
+      <!-- Pensamiento del agente (razonamiento + tool calls): bloque colapsable,
+           visible SIEMPRE, sin depender de `showDebug`. -->
+      <ThoughtBlock
+        v-else-if="group.stream === 'thought'"
+        :lines="group.lines"
+      />
 
       <!-- Detalle interno (solo con showDebug): líneas atenuadas y colapsadas. -->
       <div v-else class="mb-1">

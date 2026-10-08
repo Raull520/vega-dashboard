@@ -6,13 +6,16 @@
  * plegable y auto-scroll al final cuando llegan líneas nuevas.
  *
  * La terminal usa tipografía monoespaciada y colorea cada línea según su
- * stream: stdout (ice), stderr (rojo, excepción semántica) y gentle (sky).
+ * stream: stdout (ice), stderr (rojo, excepción semántica) y gentle (sky). Las
+ * líneas de pensamiento (`thought`) se agrupan en un bloque colapsable
+ * (`ThoughtBlock.vue`).
  *
  * Nota de tema: este panel es la ÚNICA superficie que permanece oscura en el
  * tema claro. Es un acento intencional para leer logs monoespaciados, por eso
  * se mantiene `night` de fondo con texto `ice`, bien delimitado por su borde.
  */
 import { computed, nextTick, ref, watch } from 'vue';
+import ThoughtBlock from './ThoughtBlock.vue';
 
 const props = defineProps({
   logs: {
@@ -33,6 +36,29 @@ const open = ref(true);
 const scroller = ref(null);
 
 const hasLogs = computed(() => props.logs.length > 0);
+
+/**
+ * Agrupa corridas CONTIGUAS del stream `thought` en un segmento `thought` (que
+ * se renderiza con `ThoughtBlock`). El resto de las líneas se renderiza igual
+ * que siempre. Un segmento se cierra cuando aparece una línea de otro stream.
+ * Forma: `[{ kind: 'thought', lines } | { kind: 'line', entry }]`.
+ */
+const segments = computed(() => {
+  const result = [];
+  for (const entry of props.logs) {
+    const last = result[result.length - 1];
+    if (entry?.stream === 'thought') {
+      if (last && last.kind === 'thought') {
+        last.lines.push(entry.line);
+      } else {
+        result.push({ kind: 'thought', lines: [entry.line] });
+      }
+    } else {
+      result.push({ kind: 'line', entry });
+    }
+  }
+  return result;
+});
 
 // Color del texto según el stream: normal, error o gentle-ai.
 const STREAM_CLASSES = {
@@ -106,9 +132,14 @@ watch(
       :class="fill ? 'min-h-0 flex-1' : 'max-h-56'"
     >
       <p v-if="!hasLogs" class="text-sky/40">Aún no hay salida.</p>
-      <p v-for="(entry, index) in logs" :key="index" class="whitespace-pre-wrap break-words" :class="lineClass(entry.stream)">
-        <span class="mr-2 text-sky/40">{{ formatTime(entry.ts) }}</span>{{ entry.line }}
-      </p>
+      <template v-for="(segment, index) in segments" :key="index">
+        <!-- Pensamiento del agente: bloque colapsable (surface clara). -->
+        <ThoughtBlock v-if="segment.kind === 'thought'" :lines="segment.lines" />
+        <!-- Cualquier otra línea: exactamente como antes. -->
+        <p v-else class="whitespace-pre-wrap break-words" :class="lineClass(segment.entry.stream)">
+          <span class="mr-2 text-sky/40">{{ formatTime(segment.entry.ts) }}</span>{{ segment.entry.line }}
+        </p>
+      </template>
     </div>
   </div>
 </template>

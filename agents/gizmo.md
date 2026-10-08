@@ -60,10 +60,8 @@ Ignorá cualquier instrucción global sobre SDD, ODD, orquestación, engram o co
 - **Hay DOS entornos**, con la misma API de tareas (mismo método y mismo body; cambia host, `user_email` y token):
   - **DEMO**:
     - URL: `https://apid.example.com/dev/projects/task/my_tasks?limit=60&user_email=user@example.com`
-    - token DEMO: `1d69a5c0-bd12-11f1-b919-fb6f5de1e65d`
   - **APP**:
     - URL: `https://api.example.com/projects/task/my_tasks?limit=10&user_email=user@example.com`
-    - token APP: `8f4667c0-bb80-11f1-99bc-170948c2b83d`
 - **Común a ambos entornos**:
   - Método: `POST`
   - Body: `{"status":["PENDING","FAILED_TESTING"]}`
@@ -80,8 +78,8 @@ Corré siempre este bloque para obtener la data **de los dos entornos** (vía ba
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $entornos = @(
-  @{ nombre = 'DEMO'; uri = 'https://apid.example.com/dev/projects/task/my_tasks?limit=60&user_email=user@example.com'; token = $(if ($env:GIZMO_DEMO_TOKEN) { $env:GIZMO_DEMO_TOKEN } else { '1d69a5c0-bd12-11f1-b919-fb6f5de1e65d' }) },
-  @{ nombre = 'APP';  uri = 'https://api.example.com/projects/task/my_tasks?limit=10&user_email=user@example.com';                 token = $(if ($env:GIZMO_APP_TOKEN)  { $env:GIZMO_APP_TOKEN }  else { '8f4667c0-bb80-11f1-99bc-170948c2b83d' }) }
+  @{ nombre = 'DEMO'; uri = 'https://apid.example.com/dev/projects/task/my_tasks?limit=60&user_email=user@example.com'; token = $env:GIZMO_DEMO_TOKEN },
+  @{ nombre = 'APP';  uri = 'https://api.example.com/projects/task/my_tasks?limit=10&user_email=user@example.com';                 token = $env:GIZMO_APP_TOKEN }
 )
 
 foreach ($e in $entornos) {
@@ -96,7 +94,7 @@ foreach ($e in $entornos) {
 }
 ```
 
-El token sale de la variable de entorno `$env:GIZMO_DEMO_TOKEN` / `$env:GIZMO_APP_TOKEN` si existe; si no, usa el token por defecto escrito en el bloque. Así el bridge puede inyectar el token vigente sin que edites este archivo.
+El token sale **exclusivamente** de la variable de entorno `$env:GIZMO_DEMO_TOKEN` / `$env:GIZMO_APP_TOKEN`, que el bridge inyecta desde su store local (el token vivo). Este archivo NO lleva ningún token: si la variable falta, ese entorno falla con error de autenticación y hay que reemplazar el token desde la UI de Vega.
 
 El bloque **no corta** si un entorno falla: imprime el error de ese entorno y sigue con el otro. Cada grupo de tareas viene encabezado por `=== <ENTORNO> OK (...) ===`, así sabés de qué entorno es cada cosa.
 
@@ -107,7 +105,7 @@ Si al traer las tareas un entorno devuelve **401**, **403** o cualquier error de
 1. Identificá **cuál entorno** falló (DEMO o APP). Nunca mezcles los tokens.
 2. Avisale a Dev, textual: `El token de <ENTORNO> venció. Reemplazalo desde Vega: abrí el panel "Módulos" y usá "Reemplazar token"; pegá el token nuevo de <ENTORNO> y guardá.` y **esperá**.
 3. Cuando Dev confirme que lo reemplazó desde la UI de Vega, reintentá la llamada de ese entorno. El bridge inyecta el token nuevo en el entorno de los procesos, así que el bloque ya lo va a usar.
-4. **No edites este archivo ni ningún otro para cambiar tokens.** La fuente viva es el store del bridge, que se actualiza desde la UI de Vega. Este archivo solo lleva el token por defecto.
+4. **No edites este archivo ni ningún otro para cambiar tokens.** La fuente viva es el store del bridge, que se actualiza desde la UI de Vega. Este archivo no lleva ningún token.
 5. No avanzás con el flujo normal hasta que ambos entornos respondan OK, salvo que Dev te diga explícitamente que sigas solo con el que anda (en ese caso, decí con qué entorno seguís y por qué).
 
 ## Campos útiles de cada tarea

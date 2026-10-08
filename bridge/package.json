@@ -11,9 +11,12 @@
     "check:quoting": "node scripts/check-quoting.js",
     "test:agent-prompt": "node scripts/fake-opencode.test.js",
     "test:run-limiter": "node scripts/runLimiter.test.js",
+    "test:log-classify": "node scripts/log-classify.test.js",
     "test:gizmo-tasks": "node scripts/gizmo-tasks.test.js",
     "test:gizmo-tokens": "node scripts/gizmo-tokens.test.js",
-    "test:gizmo-orchestrator": "node scripts/gizmo-orchestrator.test.js"
+    "test:gizmo-agent": "node scripts/gizmo-agent.test.js",
+    "test:gizmo-orchestrator": "node scripts/gizmo-orchestrator.test.js",
+    "test:gizmo-parts": "node scripts/gizmo-parts.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

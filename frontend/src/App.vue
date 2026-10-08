@@ -24,6 +24,7 @@ import MainConsole from './components/MainConsole.vue';
 import RadialMenu from './components/RadialMenu.vue';
 import ModulesPanel from './components/ModulesPanel.vue';
 import TaskManagerPanel from './components/TaskManagerPanel.vue';
+import SubagentsPanel from './components/SubagentsPanel.vue';
 import ConsumptionPanel from './components/ConsumptionPanel.vue';
 import PanelPlaceholder from './components/PanelPlaceholder.vue';
 
@@ -54,6 +55,7 @@ const {
   connected,
   lastError,
   gizmoModules,
+  subagents,
   gizmoTargets,
   fetchGizmoTasks,
   fetchSessions,
@@ -414,6 +416,31 @@ const gizmoWorkItems = computed(() =>
     })
 );
 
+/** Etiqueta legible del objetivo que corre un subagente (módulo o chat). */
+function subagentTargetName(targetId) {
+  if (targetId === '__gizmo__') {
+    return 'Chat Principal';
+  }
+  if (targetId === '__main__') {
+    return 'Orquestador';
+  }
+  const module = loadedModules.value.find((m) => m.id === targetId);
+  return module?.name || targetId;
+}
+
+// Subagentes (delegaciones `task`) aplanados para el panel: una fila por
+// subagente de cada objetivo, con el nombre del objetivo resuelto.
+const subagentItems = computed(() => {
+  const items = [];
+  for (const [targetId, byKey] of Object.entries(subagents)) {
+    for (const entry of Object.values(byKey || {})) {
+      const id = entry?.targetId || targetId;
+      items.push({ ...entry, targetId: id, targetName: subagentTargetName(id) });
+    }
+  }
+  return items;
+});
+
 // Cuando Gizmo pide trabajar módulos por nombre, el bridge los resuelve contra
 // la ruta base y emite `gizmo:targets`. Por cada objetivo NUEVO cargamos un
 // módulo, así aparecen sus proyectos y los procesos corren EN PARALELO. Nunca
@@ -508,6 +535,12 @@ watch(gizmoTargets, (targets) => {
         :work-items="gizmoWorkItems"
         @answer="handleGizmoAnswer"
         @stop="handleGizmoStop"
+      />
+
+      <!-- Subagentes: delegaciones `task` en vivo (estado, duración y respuesta). -->
+      <SubagentsPanel
+        v-else-if="activePanel === 'subagents'"
+        :items="subagentItems"
       />
 
       <!-- Chat Principal: consola de chat. Arranca VACÍA: el primer turno lo

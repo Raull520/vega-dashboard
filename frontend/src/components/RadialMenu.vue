@@ -22,7 +22,8 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
-  // Id del panel activo ('modules' | 'chat' | 'consumption' | 'norms' | null).
+  // Id del panel activo ('modules' | 'tasks' | 'chat' | 'consumption' |
+  // 'subagents' | 'norms' | null).
   activePanel: {
     type: String,
     default: null
@@ -58,6 +59,7 @@ const PANEL_GAP = 12;
 const PANELS = [
   { id: 'modules', label: 'Módulos', icon: 'fa-cubes' },
   { id: 'tasks', label: 'Gestor de tareas', icon: 'fa-list-check' },
+  { id: 'subagents', label: 'Subagentes', icon: 'fa-robot' },
   { id: 'chat', label: 'Chat Principal', icon: 'fa-comments' },
   { id: 'consumption', label: 'Monitoreo de Consumo', icon: 'fa-gauge-high' },
   { id: 'norms', label: 'Normativas', icon: 'fa-scroll' }

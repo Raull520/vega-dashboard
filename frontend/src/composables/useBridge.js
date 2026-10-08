@@ -116,12 +116,17 @@ export function useBridge() {
   const statuses = reactive({});
   const logs = reactive({});
   const connected = ref(false);
-  const maxConcurrency = ref(2);
+  const maxConcurrency = ref(1);
   const lastError = ref(null);
 
   // Estado de los "trabajos" de Gizmo: mapa projectId -> último payload
   // `gizmo:module` recibido (`{ projectId, state, question?, summary?, error? }`).
   const gizmoModules = reactive({});
+
+  // Subagentes (delegaciones `task`) por objetivo: `subagents[targetId][key]` es
+  // el último payload `subagent` recibido. Se hace UPSERT por `key`: cada
+  // actualización (running → completed/error) REEMPLAZA la entrada anterior.
+  const subagents = reactive({});
 
   // Objetivos que el bridge resolvió tras un `gizmo:work` por NOMBRE. Cada
   // entrada es `{ projectId, cwd, name, kind, hasPackageJson, hasGit }` y el
@@ -317,6 +322,19 @@ export function useBridge() {
         // Objetivos resueltos por el bridge (nombre -> carpeta real). El array
         // se REEMPLAZA para que el watcher de App.vue levante los proyectos.
         gizmoTargets.value = Array.isArray(payload.targets) ? payload.targets : [];
+        break;
+      case 'subagent':
+        // Delegación a un subagente (tool `task`): upsert por `key` dentro de su
+        // objetivo. El bridge lo re-emite en cada cambio de estado.
+        if (payload.targetId && payload.key !== undefined && payload.key !== null) {
+          if (!subagents[payload.targetId]) {
+            subagents[payload.targetId] = {};
+          }
+          subagents[payload.targetId][payload.key] = {
+            ...subagents[payload.targetId][payload.key],
+            ...payload
+          };
+        }
         break;
       case 'error':
         lastError.value = payload.message || 'Unknown bridge error';
@@ -727,6 +745,7 @@ export function useBridge() {
     mainLogs,
     mainStatus,
     gizmoModules,
+    subagents,
     gizmoTargets,
     scan,
     fetchGizmoTasks,
