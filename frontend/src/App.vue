@@ -27,6 +27,7 @@ import TaskManagerPanel from './components/TaskManagerPanel.vue';
 import SubagentsPanel from './components/SubagentsPanel.vue';
 import ConsumptionPanel from './components/ConsumptionPanel.vue';
 import PanelPlaceholder from './components/PanelPlaceholder.vue';
+import VisualSettingsPanel from './components/VisualSettingsPanel.vue';
 
 // Claves de localStorage PROPIAS de Vega para la lista de módulos cargados, el
 // módulo resaltado y la ruta base.
@@ -580,6 +581,9 @@ watch(gizmoTargets, (targets) => {
         title="Normativas"
         icon="fa-scroll"
       />
+
+      <!-- Configuración visual: elección de paleta (actual clara / inversa oscura). -->
+      <VisualSettingsPanel v-else-if="activePanel === 'visual'" />
     </RadialMenu>
   </div>
 </template>

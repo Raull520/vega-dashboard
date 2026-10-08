@@ -70,6 +70,9 @@ const gridStyle = computed(() => ({
 // Módulo en foco, si el id coincide con uno cargado.
 const focusedModule = computed(() => props.modules.find((m) => m.id === props.focusedId) || null);
 
+// Posición del módulo en foco dentro de la lista, para conservar su acento.
+const focusedIndex = computed(() => props.modules.findIndex((m) => m.id === props.focusedId));
+
 // Cuando la barra lateral resalta un módulo, lo acercamos a la vista.
 watch(
   () => props.highlightedId,
@@ -89,6 +92,7 @@ watch(
       <CameraCard
         :module="focusedModule"
         focused
+        :accent="focusedIndex % 3"
         :highlighted="false"
         :status="statuses[focusedModule.id] || 'idle'"
         :logs="logs[focusedModule.id] || []"
@@ -122,10 +126,11 @@ watch(
       class="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4"
       :style="gridStyle"
     >
-      <div v-for="module in modules" :id="'camera-' + module.id" :key="module.id" class="h-full min-h-0">
+      <div v-for="(module, index) in modules" :id="'camera-' + module.id" :key="module.id" class="h-full min-h-0">
         <CameraCard
           :module="module"
           :focused="false"
+          :accent="index % 3"
           :highlighted="highlightedId === module.id"
           :status="statuses[module.id] || 'idle'"
           :logs="logs[module.id] || []"

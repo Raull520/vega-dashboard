@@ -146,3 +146,119 @@ body {
 .typing-dot:nth-child(3) {
   animation-delay: 0.3s;
 }
+
+/*
+ * TEMAS. El atributo `data-theme` en <html> (lo maneja `useTheme.js`) elige la
+ * combinación paleta × modo. Valores: `blue-light` (default), `blue-dark`,
+ * `teal-light` y `teal-dark`.
+ *
+ * La estrategia es renombrar/invertir los tokens de la paleta: las utilidades de
+ * Tailwind (`bg-white`, `text-night`, `border-sky`, ...) ya leen estas
+ * variables, así que toda la UI cambia sola. `blue-light` es la base (definida
+ * en @theme), por eso no tiene bloque propio.
+ */
+
+/* Paleta nueva (teal) en CLARO: superficies blancas + acentos verde-azulados. */
+[data-theme="teal-light"] {
+  --color-night: #031716;
+  --color-navy: #032f30;
+  --color-mid: #274d60;
+  --color-steel: #0c969c;
+  --color-sky: #6ba3be;
+  --color-ice: #e6f4f4;
+  --color-mist: #f2fafa;
+}
+
+/* Paleta actual (azul) en OSCURO. Escala de elevación pensada: el "canvas" de la
+ * app es el más oscuro de las superficies, las tarjetas/paneles suben un escalón
+ * de luminosidad, y los chips/insets otro más. Las consolas quedan por debajo
+ * del canvas. Nada de negro ni blanco puros. */
+[data-theme="blue-dark"] {
+  --color-night: #060b14; /* consolas y overlays: el más profundo */
+  --color-ice: #0c1524; /* FONDO de la app (canvas) */
+  --color-white: #17293f; /* superficies: tarjetas, paneles, header */
+  --color-mist: #1d3049; /* superficies elevadas / chips */
+  --color-sky: #31465f; /* bordes y divisores */
+  --color-steel: #6fa0d0; /* acento principal */
+  --color-mid: #a6b8d0; /* texto secundario */
+  --color-navy: #2c6fb5; /* botones primarios e insignias */
+  --vg-text-strong: #eaf2fb; /* texto principal */
+  --vg-text-accent: #a9c6e8; /* acento como texto (navy) */
+  --vg-hover: #245f9e; /* hover de botones primarios */
+  --vg-canvas-top: #0a1220; /* arranque del degradado de fondo */
+  --vg-canvas-bottom: #0e1a2c; /* cierre del degradado de fondo */
+}
+
+/* Paleta nueva (teal) en OSCURO. Misma escala de elevación que la azul. */
+[data-theme="teal-dark"] {
+  --color-night: #02100f;
+  --color-ice: #04191a;
+  --color-white: #0a2e30;
+  --color-mist: #0e3538;
+  --color-sky: #1e5254;
+  --color-steel: #14a8ae;
+  --color-mid: #8fb8c9;
+  --color-navy: #0a7075;
+  --vg-text-strong: #e6f5f4;
+  --vg-text-accent: #7fd0d4;
+  --vg-hover: #08686c;
+  --vg-canvas-top: #04191a;
+  --vg-canvas-bottom: #072426;
+}
+
+/*
+ * Tokens "duales" (sirven de fondo Y de texto). En los temas OSCUROS se mantiene
+ * oscuro el uso de FONDO (consolas `bg-night`, botones `bg-navy`, superficies
+ * `bg-white`, fondo `bg-ice`) y se corrige sólo el TEXTO acá. El selector
+ * `[data-theme$="-dark"]` alcanza a ambos temas oscuros.
+ */
+[data-theme$="-dark"] .text-night {
+  color: var(--vg-text-strong);
+}
+
+[data-theme$="-dark"] .text-navy {
+  color: var(--vg-text-accent);
+}
+
+[data-theme$="-dark"] .text-ice,
+[data-theme$="-dark"] .text-white {
+  color: var(--vg-text-strong);
+}
+
+/*
+ * En oscuro, los "pozos" translúcidos (`bg-ice/xx`) sobre una tarjeta quedan casi
+ * del mismo color que la tarjeta, y todo se veía "pegado". Los forzamos al tono
+ * de canvas: así inputs, chips y el fondo del chat se hunden, y las
+ * burbujas/superficies (que usan `bg-white`) se despegan con claridad.
+ */
+[data-theme$="-dark"] .bg-ice\/40,
+[data-theme$="-dark"] .bg-ice\/50,
+[data-theme$="-dark"] .bg-ice\/60,
+[data-theme$="-dark"] .bg-ice\/70 {
+  background-color: var(--color-ice);
+}
+
+/* Los botones primarios (navy) usan `hover:bg-mid` / `hover:border-mid`, pero en
+ * oscuro `mid` es un texto claro. El hover real se re-mapea a un tono más oscuro
+ * que el botón, así el texto blanco sigue legible. */
+[data-theme$="-dark"] .hover\:bg-mid:hover {
+  background-color: var(--vg-hover);
+}
+
+[data-theme$="-dark"] .hover\:border-mid:hover {
+  border-color: var(--vg-hover);
+}
+
+/*
+ * Fondo del documento en oscuro: degradado suave dentro del propio "canvas"
+ * (sin llegar a la luminosidad de las tarjetas), así las superficies se
+ * despegan del fondo en toda la pantalla.
+ */
+[data-theme$="-dark"] body {
+  color: var(--vg-text-strong);
+  background-color: var(--color-ice);
+  background-image:
+    radial-gradient(1100px 560px at 12% -10%, rgba(255, 255, 255, 0.05), transparent 62%),
+    linear-gradient(160deg, var(--vg-canvas-top) 0%, var(--color-ice) 62%, var(--vg-canvas-bottom) 100%);
+}
+

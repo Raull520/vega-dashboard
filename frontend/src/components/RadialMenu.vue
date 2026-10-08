@@ -23,7 +23,7 @@ const props = defineProps({
     default: false
   },
   // Id del panel activo ('modules' | 'tasks' | 'chat' | 'consumption' |
-  // 'subagents' | 'norms' | null).
+  // 'subagents' | 'norms' | 'visual' | null).
   activePanel: {
     type: String,
     default: null
@@ -55,13 +55,15 @@ const SAT_MARGIN = 8;
 // los botones, sin el hueco grande que dejaba el abanico anterior.
 const PANEL_GAP = 12;
 
-// Definición de los satélites: id, etiqueta en español e icono.
+// Definición de los satélites: id, etiqueta en español e icono. El ORDEN del
+// array es el orden de los botones en la fila; "Normativas" va siempre último.
 const PANELS = [
   { id: 'modules', label: 'Módulos', icon: 'fa-cubes' },
-  { id: 'tasks', label: 'Gestor de tareas', icon: 'fa-list-check' },
-  { id: 'subagents', label: 'Subagentes', icon: 'fa-robot' },
   { id: 'chat', label: 'Chat Principal', icon: 'fa-comments' },
+  { id: 'subagents', label: 'Subagentes', icon: 'fa-robot' },
+  { id: 'tasks', label: 'Gestor de tareas', icon: 'fa-list-check' },
   { id: 'consumption', label: 'Monitoreo de Consumo', icon: 'fa-gauge-high' },
+  { id: 'visual', label: 'Configuración visual', icon: 'fa-palette' },
   { id: 'norms', label: 'Normativas', icon: 'fa-scroll' }
 ];
 
