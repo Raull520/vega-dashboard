@@ -137,4 +137,39 @@ export function spawnCommand({ command, args = [], cwd, env } = {}) {
   return child;
 }
 
+/**
+ * Mata un proceso hijo y TODA su descendencia.
+ *
+ * En Windows el hijo es `cmd.exe` (ver `spawnCommand`) y `opencode` corre como
+ * NIETO suyo: `child.kill()` mataría solo el `cmd.exe` y dejaría el `opencode`
+ * huérfano corriendo (y el cupo del limitador liberado mientras el proceso real
+ * sigue trabajando). Por eso en Windows usamos `taskkill /T /F`, que mata el
+ * árbol completo. En Linux/macOS hacemos un kill best-effort.
+ *
+ * @param {import('node:child_process').ChildProcess | null | undefined} child
+ */
+export function killProcessTree(child) {
+  if (!child || typeof child.pid !== 'number') {
+    return;
+  }
+
+  if (IS_WINDOWS) {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+    } catch {
+      // best-effort: si `taskkill` no está, no hay mucho más que hacer.
+    }
+    return;
+  }
+
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // El proceso ya había terminado.
+  }
+}
+
 export default spawnCommand;

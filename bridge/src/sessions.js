@@ -135,6 +135,14 @@ function stripInjectedText(text) {
   if (startupIndex >= 0 && startupIndex < 500) {
     value = value.slice(startupIndex + startupEnd.length).trim();
   }
+  // El arranque de la consola de un módulo INDEPENDIENTE agrega una frase extra
+  // DESPUÉS del preámbulo; la recortamos para que al retomar la sesión la
+  // primera burbuja del usuario no muestre el texto inyectado.
+  const moduleEnd = 'trabajá directo sobre este módulo.';
+  const moduleIndex = value.indexOf(moduleEnd);
+  if (moduleIndex >= 0 && moduleIndex < 700) {
+    value = value.slice(moduleIndex + moduleEnd.length).trim();
+  }
   value = value.replace(/^"+/, '').replace(/"+$/, '').trim();
   return value;
 }

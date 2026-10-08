@@ -15,6 +15,7 @@
  * el contenido del panel activo.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useTheme } from '../composables/useTheme.js';
 
 const props = defineProps({
   // ¿Está desplegado el menú (satélites visibles)?
@@ -37,6 +38,13 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['toggle', 'select-panel', 'close-panel']);
+
+// Tema activo (store compartido). En modo OSCURO usamos el avatar invertido de
+// Gizmo; en claro, el normal. Aplica SOLO al modo oscuro, no a la paleta.
+const { mode } = useTheme();
+const gizmoAvatar = computed(() =>
+  mode.value === 'dark' ? '/gizmo-invertido.png' : '/gizmo.png'
+);
 
 // Clave de localStorage donde se guarda la posición del botón.
 const POS_KEY = 'vega:gizmoPos';
@@ -513,7 +521,7 @@ onBeforeUnmount(() => {
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
   >
-    <img src="/gizmo.png" alt="Gizmo" class="h-11 w-11 object-contain" draggable="false" />
+    <img :src="gizmoAvatar" alt="Gizmo" class="h-11 w-11 object-contain" draggable="false" />
     <!-- Insignia con el total de tareas pendientes (DEMO + APP). Roja solo si
          hay alguna en FAILED_TESTING. -->
     <span
@@ -546,7 +554,7 @@ onBeforeUnmount(() => {
           : '-right-2 border-l-[8px] border-l-white'"
         aria-hidden="true"
       ></span>
-      <img src="/gizmo.png" alt="" class="h-5 w-5 shrink-0 object-contain" draggable="false" />
+      <img :src="gizmoAvatar" alt="" class="h-5 w-5 shrink-0 object-contain" draggable="false" />
       <span class="text-[11px] font-medium text-night">{{ toast.text }}</span>
     </div>
   </div>

@@ -51,10 +51,31 @@ const props = defineProps({
   defaultModel: {
     type: Object,
     default: () => ({ model: '', variant: '' })
+  },
+  // Sesiones de opencode: listar (por carpeta del módulo) y borrar. Se reenvían
+  // a cada tarjeta para su selector de "retomar sesión".
+  fetchSessions: {
+    type: Function,
+    default: null
+  },
+  deleteSession: {
+    type: Function,
+    default: null
   }
 });
 
-const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove', 'change-model']);
+const emit = defineEmits([
+  'module-prompt',
+  'clear-logs',
+  'focus',
+  'unfocus',
+  'answer',
+  'remove',
+  'change-model',
+  'select-session',
+  'new-conversation',
+  'stop'
+]);
 
 // Columnas FIJAS: siempre 2 por fila (los módulos extra bajan con scroll), sin
 // importar el tamaño de la pantalla. Con un único módulo usamos 1 columna para
@@ -99,6 +120,8 @@ watch(
         :gizmo-modules="gizmoModules"
         :models="models"
         :default-model="defaultModel"
+        :fetch-sessions="fetchSessions"
+        :delete-session="deleteSession"
         @module-prompt="emit('module-prompt', $event)"
         @clear-logs="emit('clear-logs', $event)"
         @focus="emit('focus', $event)"
@@ -106,6 +129,9 @@ watch(
         @answer="emit('answer', $event)"
         @remove="emit('remove', $event)"
         @change-model="emit('change-model', $event)"
+        @select-session="emit('select-session', $event)"
+        @new-conversation="emit('new-conversation', $event)"
+        @stop="emit('stop', $event)"
       />
     </div>
 
@@ -137,6 +163,8 @@ watch(
           :gizmo-modules="gizmoModules"
           :models="models"
           :default-model="defaultModel"
+          :fetch-sessions="fetchSessions"
+          :delete-session="deleteSession"
           @module-prompt="emit('module-prompt', $event)"
           @clear-logs="emit('clear-logs', $event)"
           @focus="emit('focus', $event)"
@@ -144,6 +172,9 @@ watch(
           @answer="emit('answer', $event)"
           @remove="emit('remove', $event)"
           @change-model="emit('change-model', $event)"
+          @select-session="emit('select-session', $event)"
+          @new-conversation="emit('new-conversation', $event)"
+          @stop="emit('stop', $event)"
         />
       </div>
     </div>

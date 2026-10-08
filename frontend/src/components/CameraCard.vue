@@ -62,6 +62,16 @@ const props = defineProps({
     type: Object,
     default: () => ({ model: '', variant: '' })
   },
+  // Lista las sesiones de opencode de un directorio (las del módulo).
+  fetchSessions: {
+    type: Function,
+    default: null
+  },
+  // Borra una sesión de opencode de un directorio (con confirmación).
+  deleteSession: {
+    type: Function,
+    default: null
+  },
   // Acento visual de esta tarjeta (0/1/2). La grilla lo calcula por POSICIÓN
   // (`index % 3`) para que el borde se repita cada 3 módulos.
   accent: {
@@ -70,7 +80,18 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['module-prompt', 'clear-logs', 'focus', 'unfocus', 'answer', 'remove', 'change-model']);
+const emit = defineEmits([
+  'module-prompt',
+  'clear-logs',
+  'focus',
+  'unfocus',
+  'answer',
+  'remove',
+  'change-model',
+  'select-session',
+  'new-conversation',
+  'stop'
+]);
 
 // Tres "identidades" de borde para las tarjetas, tomadas de la paleta. Se
 // aplican por posición (`index % 3`): el 1º, 4º, 7º… comparten borde, así el
@@ -200,6 +221,87 @@ function handleAnswer(answer) {
 function handleModelChange({ model, variant }) {
   emit('change-model', { targetId: props.module.id, model, variant });
 }
+
+// --- Sesiones de opencode del módulo: nueva conversación y retomar una anterior ---
+// Las sesiones de opencode son POR DIRECTORIO, así que listamos las de ESTE
+// módulo (su `path`). Es la misma mecánica que ya usa el Chat Principal, pero
+// acotada a la carpeta del proyecto.
+const sessions = ref([]);
+const sessionsOpen = ref(false);
+const sessionsLoading = ref(false);
+const sessionsError = ref('');
+
+/** Formatea la fecha de actualización de una sesión como DD/MM HH:MM. */
+function formatSessionDate(ts) {
+  if (!ts) {
+    return '';
+  }
+  return new Date(ts).toLocaleString([], {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+/** Abre/cierra el selector y, al abrir, lista las sesiones del módulo. */
+async function toggleSessions() {
+  sessionsOpen.value = !sessionsOpen.value;
+  if (!sessionsOpen.value || !props.fetchSessions) {
+    return;
+  }
+  sessionsLoading.value = true;
+  sessionsError.value = '';
+  try {
+    const res = await props.fetchSessions(props.module.path);
+    sessions.value = res?.ok && Array.isArray(res.sessions) ? res.sessions : [];
+    if (!res?.ok) {
+      sessionsError.value = res?.error || 'No se pudieron listar las sesiones.';
+    }
+  } catch (err) {
+    sessions.value = [];
+    sessionsError.value = err?.message || 'No se pudieron listar las sesiones.';
+  } finally {
+    sessionsLoading.value = false;
+  }
+}
+
+/** Retoma la sesión elegida: el padre trae sus mensajes y la continúa. */
+function pickSession(sessionId) {
+  sessionsOpen.value = false;
+  emit('select-session', {
+    targetId: props.module.id,
+    cwd: props.module.path,
+    name: props.module.name,
+    sessionId
+  });
+}
+
+/** Pide una conversación nueva (el padre resetea la sesión y limpia la vista). */
+function newConversation() {
+  sessionsOpen.value = false;
+  emit('new-conversation', props.module.id);
+}
+
+/** Borra una sesión vieja del módulo (con confirmación) y la saca de la lista. */
+async function removeSession(session) {
+  if (!props.deleteSession) {
+    return;
+  }
+  const confirmed = window.confirm(
+    `¿Borrar la sesión "${session.title}"? Esta acción no se puede deshacer.`
+  );
+  if (!confirmed) {
+    return;
+  }
+  sessionsError.value = '';
+  const res = await props.deleteSession(props.module.path, session.id);
+  if (res?.ok) {
+    sessions.value = sessions.value.filter((item) => item.id !== session.id);
+  } else {
+    sessionsError.value = res?.error || 'No se pudo borrar la sesión.';
+  }
+}
 </script>
 
 <template>
@@ -224,6 +326,41 @@ function handleModelChange({ model, variant }) {
         </div>
       </div>
       <div class="flex min-w-0 shrink-0 items-center gap-2">
+        <!-- Empezar una conversación nueva en este módulo (sesión limpia). -->
+        <button
+          type="button"
+          class="rounded p-1 text-steel transition hover:bg-ice hover:text-navy disabled:opacity-40"
+          title="Nueva conversación"
+          aria-label="Nueva conversación"
+          :disabled="moduleBusy"
+          @click="newConversation"
+        >
+          <i class="fa-solid fa-plus text-xs" aria-hidden="true"></i>
+        </button>
+        <!-- Retomar una sesión de opencode anterior de ESTE módulo. -->
+        <button
+          type="button"
+          class="rounded p-1 text-steel transition hover:bg-ice hover:text-navy disabled:opacity-40"
+          :class="sessionsOpen ? 'ring-1 ring-steel' : ''"
+          title="Retomar una sesión anterior de este módulo"
+          aria-label="Sesiones anteriores"
+          :disabled="moduleBusy || !fetchSessions"
+          @click="toggleSessions"
+        >
+          <i class="fa-solid fa-clock-rotate-left text-xs" aria-hidden="true"></i>
+        </button>
+        <!-- Abortar el turno en curso de este módulo. Siempre visible; se
+             deshabilita cuando no hay ningún proceso corriendo. -->
+        <button
+          type="button"
+          class="rounded p-1 text-red-600 transition hover:bg-red-100 disabled:pointer-events-none disabled:opacity-40"
+          title="Abortar el turno en curso"
+          aria-label="Abortar el turno en curso"
+          :disabled="!moduleBusy"
+          @click="emit('stop', module.id)"
+        >
+          <i class="fa-solid fa-stop text-xs" aria-hidden="true"></i>
+        </button>
         <!-- Consumo de tokens: solo números (tokens · % de contexto · costo). -->
         <span
           v-if="usage && usage.tokens > 0"
@@ -276,6 +413,46 @@ function handleModelChange({ model, variant }) {
         </button>
       </div>
     </header>
+
+    <!-- Selector de sesiones anteriores del módulo (se listan de su carpeta). -->
+    <div
+      v-if="sessionsOpen"
+      class="shrink-0 border-b border-sky/50 bg-white px-2 py-1.5"
+    >
+      <p v-if="sessionsLoading" class="flex items-center gap-1.5 px-1 py-0.5 text-[11px] text-sky">
+        <i class="fa-solid fa-spinner vega-pulse" aria-hidden="true"></i>
+        Buscando sesiones…
+      </p>
+      <p v-else-if="sessionsError" class="px-1 py-0.5 text-[11px] text-red-700">{{ sessionsError }}</p>
+      <p v-else-if="sessions.length === 0" class="px-1 py-0.5 text-[11px] text-sky">
+        No hay sesiones anteriores en este módulo.
+      </p>
+      <ul v-else class="max-h-40 space-y-0.5 overflow-y-auto">
+        <li v-for="session in sessions" :key="session.id" class="flex items-stretch gap-1">
+          <button
+            type="button"
+            class="min-w-0 flex-1 rounded px-1.5 py-1 text-left transition hover:bg-ice"
+            :title="session.id"
+            @click="pickSession(session.id)"
+          >
+            <span class="block truncate text-[11px] font-medium text-night">{{ session.title }}</span>
+            <span class="console-font block truncate text-[10px] text-sky">
+              {{ formatSessionDate(session.updated) }} · {{ session.id }}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="shrink-0 rounded px-1.5 text-steel transition hover:bg-red-100 hover:text-red-700 disabled:opacity-40"
+            title="Borrar esta sesión"
+            aria-label="Borrar esta sesión"
+            :disabled="!deleteSession"
+            @click="removeSession(session)"
+          >
+            <i class="fa-solid fa-trash-can text-[11px]" aria-hidden="true"></i>
+          </button>
+        </li>
+      </ul>
+    </div>
 
     <!-- Cuerpo: conversación en vivo del módulo, llenando el alto restante. -->
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-2">

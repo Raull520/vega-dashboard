@@ -295,12 +295,16 @@ function handleNewConversation(targetId) {
   clearLogs(targetId);
 }
 
-/** Retoma una sesión de opencode anterior: trae sus mensajes y la continúa. */
-async function handleSelectSession({ targetId, sessionId }) {
+/**
+ * Retoma una sesión de opencode anterior: trae sus mensajes y la continúa. El
+ * evento trae `cwd`/`name` para el caso de un módulo (su carpeta); el chat
+ * principal no los manda y cae al workspace raíz.
+ */
+async function handleSelectSession({ targetId, sessionId, cwd, name }) {
   const result = await loadGizmoSession({
     targetId,
-    cwd: workspaceRoot.value,
-    name: 'Gizmo',
+    cwd: cwd || workspaceRoot.value,
+    name: name || 'Gizmo',
     sessionId
   });
   if (!result?.ok) {
@@ -481,6 +485,8 @@ watch(gizmoTargets, (targets) => {
         :gizmo-modules="gizmoModules"
         :models="models"
         :default-model="defaultModel"
+        :fetch-sessions="fetchSessions"
+        :delete-session="deleteSession"
         @module-prompt="handleModulePrompt"
         @clear-logs="handleClearLogs"
         @focus="handleFocus"
@@ -488,6 +494,9 @@ watch(gizmoTargets, (targets) => {
         @answer="handleGizmoAnswer"
         @remove="handleRemoveModule"
         @change-model="handleChangeModel"
+        @select-session="handleSelectSession"
+        @new-conversation="handleNewConversation"
+        @stop="handleGizmoStop"
       />
     </main>
 

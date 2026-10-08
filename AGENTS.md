@@ -53,7 +53,8 @@ vega-dashboard/
 │  ├─ index.html                # HTML raíz donde se monta Vue
 │  ├─ vite.config.js            # Configuración de Vite (Vue + Tailwind)
 │  ├─ public/
-│  │  └─ gizmo.png              # Avatar del asistente flotante Gizmo
+│  │  ├─ gizmo.png              # Avatar de Gizmo (modo claro)
+│  │  └─ gizmo-invertido.png    # Avatar de Gizmo en modo OSCURO
 │  └─ src/
 │     ├─ main.js                # Crea y monta la app Vue
 │     ├─ style.css              # Estilos globales (Tailwind + detalles propios)
@@ -261,8 +262,16 @@ zonas:
    le habla a la **sesión de Gizmo de ESE módulo** (`gizmo:chat` con el id del
    módulo). Cada tarjeta tiene un botón para **abrir el proyecto en una pestaña**
    (`http://localhost/<carpeta>/?_=<timestamp>`, con *cache-buster* para forzar la
-   recarga del HTML) y su botón de foco. Al resaltar un módulo en la
+   recarga del HTML), un botón de **abortar el turno en curso** (icono *stop*,
+   **siempre visible** pero deshabilitado si no hay proceso; aborta el worker de
+   ese módulo por `gizmo:stop`) y su botón de foco. Al resaltar un módulo en la
    barra lateral, la grilla lo trae a la vista con un scroll suave.
+
+   Un módulo **sin tarea** (abierto desde *Módulos sin tareas*) arranca su sesión
+   en modo **trabajo independiente**: en el primer turno el bridge antepone
+   `MODULE_CHAT_PREAMBLE` (ver `gizmoManager.js`), que le indica a Gizmo **NO**
+   consultar ni revisar tareas de Acme ni ofrecer módulos salvo pedido
+   explícito, y tratar lo pedido como una tarea puntual **no asignada**.
 4. **Consola de Gizmo (flotante)** (`MainConsole.vue` dentro del panel de
    `GizmoAssistant.vue`): ya **no** está anclada al pie. Al hacer click en el
    **botón flotante de Gizmo** (sin arrastrar), el botón se **pega a la esquina
@@ -275,7 +284,9 @@ zonas:
    a la derecha). El progreso de los workers dejó de vivir acá: ahora está en su
    propio panel **Gestor de tareas** (satélite del menú radial).
    Cerrar/abrir el panel **no reinicia la sesión** (el estado vive en
-   `useBridge.js` y la sesión en el bridge, no en el DOM).
+   `useBridge.js` y la sesión en el bridge, no en el DOM). La cabecera del chat
+   principal tiene los botones **Nueva**, **Sesiones** y **Detener** (este último
+   siempre visible pero deshabilitado si no hay turno en curso).
 
 **Grilla fija de 2 columnas y modo foco**: la grilla muestra siempre **2 módulos
 por fila** (2 columnas), sin importar el tamaño de la pantalla; los módulos
@@ -489,6 +500,11 @@ El botón flotante y arrastrable con el avatar de Gizmo vive en `RadialMenu.vue`
 (montado por `App.vue`), junto con los satélites y el panel activo. El arrastre
 usa eventos de puntero (mouse y touch); la posición se guarda en `localStorage`
 con la clave `vega:gizmoPos` y se restaura al recargar (acotada a la ventana).
+
+- El avatar cambia según el **MODO** del tema: en **claro** usa `gizmo.png` y en
+  **oscuro** (cualquier paleta) usa `gizmo-invertido.png`. Lo resuelve
+  `RadialMenu.vue` leyendo el `mode` de `useTheme()`, así reacciona al cambiar el
+  tema sin recargar. Es solo por modo, no por paleta.
 
 - Sobre el botón se muestra una **insignia** con el **total de tareas
   pendientes** (suma de DEMO + APP, `PENDING` + `FAILED_TESTING`). Se pinta roja
@@ -810,6 +826,12 @@ viven las apps servidas por nginx.
   siempre. `spawnCommand.js` **cierra el stdin del hijo** (`child.stdin.end()`)
   antes de devolverlo. Sin esto, todo turno se colgaba en `working` y el chat de
   Gizmo respondía *"Gizmo is busy on this target"*.
+- **El botón *stop* no mataba nada**: `opencode` corre como NIETO de `cmd.exe`
+  (ver arriba), así que `child.kill()` mataba solo el `cmd.exe` y dejaba el
+  `opencode` **huérfano** trabajando (y el cupo liberado). `spawnCommand.js`
+  expone **`killProcessTree()`**, que en Windows usa `taskkill /pid <pid> /T /F`
+  para matar el **árbol** completo. Lo usan `gizmoManager.stop()` y
+  `processManager.stop()`.
 - **Veo la interfaz vieja en el modo liviano**: el bridge sirve `frontend/dist`
   (estático). Recompilá con `npm run build:frontend` y recargá. En desarrollo
   (`npm run dev:frontend`) no hace falta, pero en modo liviano sí.

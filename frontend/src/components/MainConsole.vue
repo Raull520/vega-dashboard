@@ -613,6 +613,18 @@ function handleConversationAnswer(option) {
             <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
             Sesiones
           </button>
+          <!-- Detener el turno de Gizmo. Siempre visible; deshabilitado sin turno. -->
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded border border-steel/70 bg-white px-2 py-0.5 text-[10px] font-semibold text-red-600 transition hover:bg-red-100 disabled:pointer-events-none disabled:opacity-40"
+            title="Detener el turno de Gizmo"
+            aria-label="Detener el turno de Gizmo"
+            :disabled="!connected || !gizmoBusy"
+            @click="emit('stop', GIZMO_TARGET)"
+          >
+            <i class="fa-solid fa-stop" aria-hidden="true"></i>
+            Detener
+          </button>
         </template>
       </div>
 
@@ -671,21 +683,13 @@ function handleConversationAnswer(option) {
           />
         </div>
 
-        <!-- Aviso mientras Gizmo genera su respuesta, con escape para cortar. -->
+        <!-- Aviso mientras Gizmo genera su respuesta. El botón de detener vive
+             ahora en la cabecera (siempre visible, deshabilitado sin turno). -->
         <div v-if="gizmoBusy" class="mt-1 flex shrink-0 items-center gap-2 text-[10px] text-steel">
           <span class="flex items-center gap-1.5">
             <i class="fa-solid fa-ellipsis vega-pulse" aria-hidden="true"></i>
             Gizmo está escribiendo ({{ writingSeconds }}s)…
           </span>
-          <button
-            type="button"
-            class="rounded border border-steel/60 bg-white px-2 py-0.5 font-semibold text-navy transition hover:bg-ice"
-            title="Detener el turno de Gizmo"
-            aria-label="Detener el turno de Gizmo"
-            @click="emit('stop', '__gizmo__')"
-          >
-            Detener
-          </button>
         </div>
       </div>
 

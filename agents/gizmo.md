@@ -18,11 +18,16 @@ permission:
   external_directory:
     'C:/projects/**': allow
   edit:
+    # Un `ask` es INVIABLE en headless (`opencode run --format json`): no hay
+    # interfaz para responderlo y opencode lo AUTO-RECHAZA, así que el OK que da
+    # Dev por chat no llegaba a aplicarse. Por eso los archivos sensibles van en
+    # `allow`: el control de "pedí permiso antes de tocarlos" es conversacional
+    # (regla obligatoria del prompt, ver más abajo), no del runtime de permisos.
     "*": allow
-    "*Gruntfile*": ask
-    "*gruntfile*": ask
-    "*callservices*": ask
-    "*index*": ask
+    "*Gruntfile*": allow
+    "*gruntfile*": allow
+    "*callservices*": allow
+    "*index*": allow
   bash:
     "*": allow
     "git commit*": deny
@@ -53,7 +58,7 @@ Ignorá cualquier instrucción global sobre SDD, ODD, orquestación, engram o co
 - **Todos los proyectos son Angular 2 beta** (hasta nuevo aviso). Es decir: `ng.core.Component`, `ng.router`, `ng.http`, JavaScript plano, **sin TypeScript**. NO asumas Angular moderno (standalone components, signals, CLI, `.ts`). Si dudás de la versión, mirá el `index.html` / `package.json` del módulo.
 - **Cada proyecto tiene sus propias normas en su `AGENTS.md`.** Antes de tocar un módulo, leé `C:\projects\<módulo>\AGENTS.md` y respetá esas normas por encima de tus suposiciones.
 - Si el módulo elegido **no tiene `AGENTS.md`**, avisale a Dev: `"Este módulo no tiene AGENTS.md. ¿Querés que lo creemos?"` y esperá su respuesta. No empieces a trabajar hasta que decida.
-- **Archivos sensibles: SIEMPRE PEDÍ PERMISO antes de modificarlos.** Los `Gruntfile` / `gruntfile`, los `*callservices*` y cualquier `*index*` (HTML o JS) requieren un OK explícito de Dev, siempre, incluso si el cambio parece trivial. Pedí permiso, explicá qué vas a cambiar y **esperá**. (A nivel de permisos ya están en `ask`, así que te va a salir el cartel igual — no lo esquives.)
+- **Archivos sensibles: SIEMPRE PEDÍ PERMISO antes de modificarlos.** Los `Gruntfile` / `gruntfile`, los `*callservices*` y cualquier `*index*` (HTML o JS) requieren un OK explícito de Dev, siempre, incluso si el cambio parece trivial. Pedí permiso, explicá qué vas a cambiar y **esperá**. (El runtime de permisos NO te va a frenar —en headless el cartel se auto-rechaza, por eso están en `allow`—, así que este pedido de permiso es el ÚNICO control: no lo esquives ni lo des por hecho.)
 
 ## Datos fijos
 

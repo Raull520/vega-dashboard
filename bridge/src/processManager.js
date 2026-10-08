@@ -31,7 +31,7 @@
  *  - 'concurrency' { max }
  */
 import { EventEmitter } from 'node:events';
-import { spawnCommand } from './spawnCommand.js';
+import { spawnCommand, killProcessTree } from './spawnCommand.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
 import { parseSlashCommand } from './commands.js';
 import { createRunLimiter } from './runLimiter.js';
@@ -170,12 +170,10 @@ export class ProcessManager extends EventEmitter {
     let killed = false;
     if (camera.run) {
       camera.run.stopping = true;
-      try {
-        camera.run.child.kill();
-        killed = true;
-      } catch {
-        // El proceso ya había terminado; no hay nada que matar.
-      }
+      // Matamos el ÁRBOL (cmd.exe + opencode); un `child.kill()` solo mataría el
+      // `cmd.exe` y dejaría el `opencode` huérfano corriendo.
+      killProcessTree(camera.run.child);
+      killed = true;
     }
 
     // Si la ejecución estaba esperando cupo, cancelamos su turno (no hay proceso

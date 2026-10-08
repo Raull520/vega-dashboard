@@ -35,7 +35,7 @@ import { EventEmitter } from 'node:events';
 import { promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnCommand } from './spawnCommand.js';
+import { spawnCommand, killProcessTree } from './spawnCommand.js';
 import { scanProjects, slugifyPath } from './scanner.js';
 import { fetchGizmoTasksDetailed } from './gizmo.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
@@ -250,6 +250,13 @@ function resolveChatAgent(targetId) {
 
 // Aviso de una sola línea: en headless no existe la herramienta `question`.
 const CHAT_PREAMBLE = 'IMPORTANTE: en este entorno NO hay interfaz interactiva y la herramienta "question" NO está disponible: hacé tus preguntas como texto normal y terminá tu turno, que yo te respondo en el próximo mensaje.';
+
+// Aviso de arranque de la consola de un MÓDULO que NO viene de una tarea (por
+// ejemplo, abierto desde "Módulos sin tareas"). Es una sesión de trabajo
+// INDEPENDIENTE: le pedimos explícitamente que NO se ponga a consultar/revisar
+// tareas de Acme ni a ofrecer módulos, salvo que el usuario lo pida. Así
+// intuye que lo que hacemos es una tarea puntual NO asignada.
+const MODULE_CHAT_PREAMBLE = CHAT_PREAMBLE + ' Estás en una sesión de trabajo INDEPENDIENTE sobre este módulo (su carpeta es tu directorio actual): NO consultes ni revises tareas de Acme, ni ofrezcas módulos, salvo que el usuario te lo pida explícitamente. Tratá lo que te pida como una tarea puntual NO asignada y trabajá directo sobre este módulo.';
 
 // Marcadores que el agente inserta en el texto de su turno.
 const QUESTION_OPEN = '[[VEGA_QUESTION]]';
@@ -537,8 +544,9 @@ export class GizmoManager extends EventEmitter {
     } else if (worker.sessionId) {
       composed = text;
     } else {
-      // En el PRIMER turno (sin sesión) avisamos que no hay pregunta interactiva.
-      composed = CHAT_PREAMBLE + ' ' + text;
+      // En el PRIMER turno (sin sesión) avisamos que no hay pregunta interactiva
+      // y que es una sesión de trabajo independiente (no viene de una tarea).
+      composed = MODULE_CHAT_PREAMBLE + ' ' + text;
     }
 
     this.#launch(worker, composed, worker.sessionId, files);
@@ -564,11 +572,9 @@ export class GizmoManager extends EventEmitter {
 
     if (worker.run) {
       worker.run.stopping = true;
-      try {
-        worker.run.child?.kill();
-      } catch {
-        // El proceso ya había terminado; no hay nada que matar.
-      }
+      // Matamos el ÁRBOL (cmd.exe + opencode): un `child.kill()` solo mataría
+      // el `cmd.exe` y dejaría el `opencode` huérfano corriendo.
+      killProcessTree(worker.run.child);
     }
 
     worker.status = GIZMO_STATE.DONE;
