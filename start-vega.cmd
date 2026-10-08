@@ -14,14 +14,29 @@ REM Puerto del bridge. Se puede ajustar exportando PORT antes de ejecutar.
 if "%PORT%"=="" set "PORT=8787"
 set "VEGA_URL=http://localhost:%PORT%/"
 
-REM Compilar el frontend solo si falta el build (evita recompilar de mas).
+REM Decidir si hace falta compilar el frontend:
+REM   - Si NO existe el build, siempre.
+REM   - Si existe, solo si quedo obsoleto: algun archivo fuente
+REM     (frontend\src, o los config de la raiz del frontend) es mas nuevo
+REM     que frontend\dist\index.html. Asi un `git pull` no te deja viendo
+REM     la version vieja servida desde dist.
+set "NEED_BUILD=0"
 if not exist "frontend\dist\index.html" (
-  echo [vega] No hay build del frontend. Compilando con npm run build:frontend...
+  set "NEED_BUILD=1"
+) else (
+  powershell -NoProfile -Command "$r=(Get-Item 'frontend\dist\index.html').LastWriteTime; $n=(Get-ChildItem 'frontend\src','frontend\index.html','frontend\vite.config.js','frontend\package.json' -Recurse -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime; if ($n -gt $r) { exit 1 } else { exit 0 }"
+  if errorlevel 1 set "NEED_BUILD=1"
+)
+
+if "%NEED_BUILD%"=="1" (
+  echo [vega] Build del frontend desactualizado (o inexistente). Compilando con npm run build:frontend...
   call npm run build:frontend
   if errorlevel 1 (
     echo [vega] La compilacion fallo. Abortando.
     exit /b 1
   )
+) else (
+  echo [vega] Build del frontend al dia. No hace falta recompilar.
 )
 
 REM Levantar el bridge en su propia ventana, asi este script no queda bloqueado.
