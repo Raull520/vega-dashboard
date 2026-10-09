@@ -28,6 +28,7 @@ import ConsoleDrawer from './ConsoleDrawer.vue';
 import ChatConversation from './ChatConversation.vue';
 import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
 import ModelPicker from './ModelPicker.vue';
+import LongTextModal from './LongTextModal.vue';
 import { useDrafts } from '../composables/useDrafts.js';
 
 // Objetivo virtual del orquestador gentle-ai (debe coincidir con el bridge).
@@ -38,6 +39,10 @@ const GIZMO_TARGET = '__gizmo__';
 // Límites de adjuntos (espejo de los límites que aplica el bridge).
 const MAX_ATTACHMENTS = 3;
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+// A partir de este largo el bridge envía el texto por stdin (espejo de
+// `STDIN_MESSAGE_CHARS` en spawnCommand.js): la línea de comandos de Windows
+// corta cerca de los 8191 caracteres.
+const LONG_TEXT_CHARS = 6000;
 // Altura base del compositor (36px) y tope de crecimiento del textarea
 // (112px ≈ 5 líneas a `leading-5`, más el padding vertical): crece con el texto
 // y recién ahí scrollea.
@@ -132,6 +137,9 @@ const target = computed({
 // siendo reactivos).
 const attachments = computed(() => drafts.getAttachments(props.target));
 
+// ¿El borrador supera el largo seguro de la línea de comandos?
+const longText = computed(() => text.value.length > LONG_TEXT_CHARS);
+
 // Pre-creamos el borrador del objetivo (fuera del render) para que los getters
 // computados no muten el store durante la evaluación.
 watch(
@@ -145,6 +153,8 @@ watch(
 );
 // Mensaje corto de estado ("→ Enviado a ...").
 const notice = ref('');
+// ¿Está abierto el modal "Agregar texto"?
+const longTextOpen = ref(false);
 // Referencias al input de archivos y al textarea.
 const fileInput = ref(null);
 const textarea = ref(null);
@@ -433,6 +443,12 @@ function removeAttachment(id) {
   if (removed.previewUrl) {
     URL.revokeObjectURL(removed.previewUrl);
   }
+}
+
+/** Inserta al final del borrador el texto traído del modal "Agregar texto". */
+function handleLongTextInsert(payload) {
+  text.value = text.value ? `${text.value}\n\n${payload}` : payload;
+  scheduleAutoGrow();
 }
 
 /** Vacía la lista de adjuntos liberando las URLs de vista previa. */
@@ -832,6 +848,15 @@ function handleConversationAnswer(option) {
         >
           <i class="fa-solid fa-paperclip text-xs" aria-hidden="true"></i>
         </button>
+        <button
+          type="button"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-steel/70 bg-white text-steel transition hover:bg-ice hover:text-navy disabled:opacity-40"
+          title="Agregar texto largo (JSON, respuestas de servicios)"
+          aria-label="Agregar texto largo"
+          @click="longTextOpen = true"
+        >
+          <i class="fa-solid fa-file-lines text-xs" aria-hidden="true"></i>
+        </button>
 
         <button
           type="button"
@@ -846,6 +871,11 @@ function handleConversationAnswer(option) {
         </button>
       </div>
 
+      <!-- Aviso de texto muy largo: el bridge lo envía por stdin (sin límite). -->
+      <p v-if="longText" class="console-font text-[10px] text-mid">
+        Texto muy largo ({{ text.length }} caracteres): se enviará completo de forma segura.
+      </p>
+
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-steel">
         <span class="flex items-center gap-1">
           <i class="fa-solid fa-robot" aria-hidden="true"></i>
@@ -856,5 +886,7 @@ function handleConversationAnswer(option) {
         <span v-if="notice" class="console-font text-mid">{{ notice }}</span>
       </div>
     </div>
+
+    <LongTextModal :open="longTextOpen" @close="longTextOpen = false" @insert="handleLongTextInsert" />
   </div>
 </template>

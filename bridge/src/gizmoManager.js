@@ -35,7 +35,7 @@ import { EventEmitter } from 'node:events';
 import { promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnCommand, killProcessTree } from './spawnCommand.js';
+import { spawnCommand, killProcessTree, commandLineFits, STDIN_MESSAGE_CHARS } from './spawnCommand.js';
 import { scanProjects, slugifyPath } from './scanner.js';
 import { fetchGizmoTasksDetailed } from './gizmo.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
@@ -1029,6 +1029,8 @@ export class GizmoManager extends EventEmitter {
       stopping: false,
       turnText: '',
       tempFiles: files,
+      // Texto largo que viaja por stdin (null = el mensaje va como argumento).
+      stdinText: null,
       limited: false,
       released: false
     };
@@ -1042,7 +1044,7 @@ export class GizmoManager extends EventEmitter {
     // final, detrás de un flag.
     // run --agent <agente> [--model <m>] [--variant <v>] [--file <p>...] [--session <id>] --thinking --format json "<mensaje>"
     // El agente es POR WORKER: orquestador para el chat principal, `vega-gizmo` para módulos.
-    const args = ['run', '--agent', worker.agent || 'vega-gizmo'];
+    let args = ['run', '--agent', worker.agent || 'vega-gizmo'];
     if (worker.model) {
       args.push('--model', worker.model);
     }
@@ -1055,7 +1057,21 @@ export class GizmoManager extends EventEmitter {
     if (sessionId) {
       args.push('--session', sessionId);
     }
-    args.push('--thinking', '--format', 'json', message);
+    args.push('--thinking', '--format', 'json');
+
+    // Mensajes muy largos (respuestas de servicios, JSON) viajan por STDIN en
+    // vez de la línea de comandos: cmd.exe corta cerca de los 8191 caracteres.
+    // `opencode run` lee stdin completo cuando no es una TTY y lo suma al
+    // mensaje del turno.
+    if (message) {
+      const withMessage = [...args, message];
+      if (message.length > STDIN_MESSAGE_CHARS || !commandLineFits(OPENCODE_BIN, withMessage)) {
+        run.stdinText = message;
+        this.#emitSystem(worker, 'Mensaje muy largo: se envió completo de forma segura.');
+      } else {
+        args = withMessage;
+      }
+    }
 
     // Gate del cupo: el limitador llama a `#startTurn` ya (si hay lugar) o cuando
     // se libere un cupo (si el worker queda esperando en la cola FIFO).
@@ -1092,7 +1108,7 @@ export class GizmoManager extends EventEmitter {
 
     let child;
     try {
-      child = this.spawnFn({ command: OPENCODE_BIN, args, cwd: worker.cwd });
+      child = this.spawnFn({ command: OPENCODE_BIN, args, cwd: worker.cwd, stdinText: run.stdinText });
     } catch (err) {
       worker.run = null;
       worker.status = GIZMO_STATE.ERROR;

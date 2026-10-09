@@ -32,7 +32,7 @@
  *  - 'concurrency' { max }
  */
 import { EventEmitter } from 'node:events';
-import { spawnCommand, killProcessTree } from './spawnCommand.js';
+import { spawnCommand, killProcessTree, commandLineFits, STDIN_MESSAGE_CHARS } from './spawnCommand.js';
 import { writeAttachments, cleanupFiles } from './attachments.js';
 import { parseSlashCommand } from './commands.js';
 import { createRunLimiter } from './runLimiter.js';
@@ -293,7 +293,7 @@ export class ProcessManager extends EventEmitter {
     // IMPORTANTE (orden): `--file` es un array "greedy": va antes de los demás
     // flags y NUNCA inmediatamente antes del mensaje posicional, o opencode lo
     // interpreta como otra ruta y falla con "File not found: <mensaje>".
-    const args = [...OPENCODE_RUN_ARGS, '--agent', resolvedAgent];
+    let args = [...OPENCODE_RUN_ARGS, '--agent', resolvedAgent];
     for (const filePath of tempFiles) {
       args.push('--file', filePath);
     }
@@ -304,14 +304,28 @@ export class ProcessManager extends EventEmitter {
     if (continued) {
       args.push('--continue');
     }
-    if (slashCommand) {
-      // Un comando sin argumentos no lleva posicional: queda a cargo del propio
-      // comando resolver `$ARGUMENTS` vacío.
-      if (slashCommand.args) {
-        args.push(slashCommand.args);
+
+    // Texto posicional: el mensaje, o los argumentos de un slash-command.
+    const positional = slashCommand ? slashCommand.args : message;
+    // Los mensajes muy largos (o que no entran en la línea de comandos de
+    // Windows) viajan por STDIN: opencode lo lee completo y lo suma al mensaje.
+    // Así un JSON largo ya no muere con "La línea de comandos es demasiado
+    // larga". Un comando sin argumentos no lleva posicional: queda a cargo del
+    // propio comando resolver `$ARGUMENTS` vacío.
+    let stdinText = null;
+    if (positional) {
+      const withMessage = [...args, positional];
+      if (positional.length > STDIN_MESSAGE_CHARS || !commandLineFits(OPENCODE_BIN, withMessage)) {
+        stdinText = positional;
+        this.emit('log', {
+          projectId,
+          stream: 'system',
+          line: 'Mensaje muy largo: se envió completo de forma segura.',
+          ts: Date.now()
+        });
+      } else {
+        args = withMessage;
       }
-    } else {
-      args.push(message);
     }
 
     // El contexto de arranque: se lo pasamos a `#startRun`, que se ejecuta ya
@@ -321,6 +335,8 @@ export class ProcessManager extends EventEmitter {
       project,
       runCwd,
       args,
+      // Texto largo que viaja por stdin (null = el mensaje va como argumento).
+      stdinText,
       tempFiles,
       continued,
       resolvedAgent,
@@ -366,7 +382,7 @@ export class ProcessManager extends EventEmitter {
    * eventos. Lo llama `runPrompt` directo (objetivo virtual) o el limitador
    * cuando hay cupo. Devuelve el mismo resultado que `runPrompt`.
    */
-  #startRun({ projectId, project, runCwd, args, tempFiles, continued, resolvedAgent, limited }) {
+  #startRun({ projectId, project, runCwd, args, stdinText, tempFiles, continued, resolvedAgent, limited }) {
     // Defensivo: si el proyecto ya no está (se desactivó mientras esperaba),
     // limpiamos los temporales y liberamos el cupo sin lanzar nada.
     if (this.projects.get(projectId) !== project) {
@@ -393,7 +409,7 @@ export class ProcessManager extends EventEmitter {
 
     let child;
     try {
-      child = this.spawnFn({ command: OPENCODE_BIN, args, cwd: runCwd });
+      child = this.spawnFn({ command: OPENCODE_BIN, args, cwd: runCwd, stdinText });
     } catch (err) {
       this.#cleanupFiles(tempFiles);
       this.#releaseRun(run);

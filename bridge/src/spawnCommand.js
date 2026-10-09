@@ -91,6 +91,31 @@ export function buildWindowsCommandLine(command, args = []) {
     .join(' ');
 }
 
+// A partir de este largo, los mensajes viajan por STDIN en vez de la línea de
+// comandos. cmd.exe corta cerca de los 8191 caracteres ("La línea de comandos
+// es demasiado larga"); `opencode run` lee stdin completo cuando no es una TTY
+// y lo suma al mensaje, así que por stdin no hay tope práctico.
+export const STDIN_MESSAGE_CHARS = 6000;
+
+// Tope seguro para la línea de comandos de cmd.exe: el límite real ronda los
+// 8191 caracteres; dejamos margen para el prefijo `cmd.exe /d /s /c` y comillas.
+export const WINDOWS_COMMAND_LINE_LIMIT = 7800;
+
+/**
+ * ¿La línea de comandos de `command` + `args` entra en el tope seguro de
+ * cmd.exe? Fuera de Windows devuelve `true` (el límite del SO es mucho mayor).
+ *
+ * @param {string} command
+ * @param {string[]} [args]
+ * @returns {boolean}
+ */
+export function commandLineFits(command, args = []) {
+  if (!IS_WINDOWS) {
+    return true;
+  }
+  return buildWindowsCommandLine(command, args).length <= WINDOWS_COMMAND_LINE_LIMIT;
+}
+
 /**
  * Lanza un proceso hijo de forma multiplataforma.
  *
@@ -105,9 +130,10 @@ export function buildWindowsCommandLine(command, args = []) {
  * @param {string[]} [options.args]
  * @param {string} [options.cwd]
  * @param {Record<string,string>} [options.env] variables extra para el hijo
+ * @param {string} [options.stdinText] Texto a enviar por stdin (mensajes largos).
  * @returns {import('node:child_process').ChildProcess}
  */
-export function spawnCommand({ command, args = [], cwd, env } = {}) {
+export function spawnCommand({ command, args = [], cwd, env, stdinText } = {}) {
   const childEnv = env ? { ...process.env, ...env } : process.env;
 
   const options = {
@@ -130,9 +156,15 @@ export function spawnCommand({ command, args = [], cwd, env } = {}) {
     child = spawn(command, args, options);
   }
 
-  // `opencode run` es no interactivo y NO lee stdin. Si lo dejamos abierto (es
-  // un pipe), el proceso se queda esperando entrada para siempre y nunca
-  // termina: el turno jamás sale de `working`. Cerramos stdin para que avance.
+  // `opencode run` lee TODO stdin cuando no es una TTY (por eso los mensajes
+  // largos viajan por acá; ver STDIN_MESSAGE_CHARS). Si no hay texto igual
+  // cerramos stdin: dejarlo abierto cuelga el turno en `working` para siempre.
+  if (typeof stdinText === 'string' && stdinText !== '') {
+    // Si el hijo muere antes de leer (p. ej. un flag inválido), el pipe emite
+    // 'error'; sin handler, un EPIPE tiraría el bridge.
+    child.stdin?.on('error', () => {});
+    child.stdin?.write(stdinText);
+  }
   child.stdin?.end();
   return child;
 }

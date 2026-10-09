@@ -21,6 +21,7 @@
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
+import LongTextModal from './LongTextModal.vue';
 import { useDrafts } from '../composables/useDrafts.js';
 
 // Altura base de la fila del compositor (36px) y tope de crecimiento del
@@ -32,6 +33,10 @@ const TEXTAREA_MAX_HEIGHT = 112;
 // Límites de adjuntos (espejo de los límites que aplica el bridge).
 const MAX_ATTACHMENTS = 3;
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+// A partir de este largo el bridge envía el texto por stdin (espejo de
+// `STDIN_MESSAGE_CHARS` en spawnCommand.js): la línea de comandos de Windows
+// corta cerca de los 8191 caracteres.
+const LONG_TEXT_CHARS = 6000;
 
 const props = defineProps({
   placeholder: {
@@ -87,6 +92,9 @@ const attachments = computed(() =>
   props.draftKey ? drafts.getAttachments(props.draftKey) : localAttachments.value
 );
 
+// ¿El borrador supera el largo seguro de la línea de comandos?
+const longText = computed(() => text.value.length > LONG_TEXT_CHARS);
+
 // Pre-creamos el borrador de la clave (fuera del render) para que los getters
 // computados no muten el store durante la evaluación.
 watch(
@@ -119,6 +127,8 @@ onMounted(() => {
 
 // Mensaje corto de estado (por ejemplo, un archivo demasiado grande).
 const notice = ref('');
+// ¿Está abierto el modal "Agregar texto"?
+const longTextOpen = ref(false);
 // Referencias al input de archivos y al textarea.
 const fileInput = ref(null);
 const textarea = ref(null);
@@ -174,6 +184,12 @@ function removeAttachment(id) {
   if (removed.previewUrl) {
     URL.revokeObjectURL(removed.previewUrl);
   }
+}
+
+/** Inserta al final del borrador el texto traído del modal "Agregar texto". */
+function handleLongTextInsert(payload) {
+  text.value = text.value ? `${text.value}\n\n${payload}` : payload;
+  nextTick(autoGrow);
 }
 
 /** Vacía la lista de adjuntos liberando las URLs de vista previa. */
@@ -356,6 +372,16 @@ function submit() {
         >
           <i class="fa-solid fa-paperclip text-xs" aria-hidden="true"></i>
         </button>
+        <button
+          type="button"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-steel/70 bg-white text-steel transition hover:bg-ice hover:text-navy disabled:opacity-40"
+          title="Agregar texto largo (JSON, respuestas de servicios)"
+          aria-label="Agregar texto largo"
+          :disabled="disabled"
+          @click="longTextOpen = true"
+        >
+          <i class="fa-solid fa-file-lines text-xs" aria-hidden="true"></i>
+        </button>
       </template>
 
       <button
@@ -371,7 +397,14 @@ function submit() {
       </button>
     </div>
 
+    <!-- Aviso de texto muy largo: el bridge lo envía por stdin (sin límite). -->
+    <p v-if="longText" class="console-font text-[10px] text-mid">
+      Texto muy largo ({{ text.length }} caracteres): se enviará completo de forma segura.
+    </p>
+
     <!-- Aviso del último problema de adjuntos (por ejemplo, tamaño excedido). -->
     <p v-if="notice" class="console-font text-[10px] text-mid">{{ notice }}</p>
+
+    <LongTextModal :open="longTextOpen" @close="longTextOpen = false" @insert="handleLongTextInsert" />
   </div>
 </template>

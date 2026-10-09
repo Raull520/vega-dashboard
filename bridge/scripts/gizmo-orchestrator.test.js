@@ -55,14 +55,14 @@ async function step(label, fn) {
  */
 function createRecordingSpawn() {
   const calls = [];
-  const spawnFn = ({ command, args, cwd }) => {
+  const spawnFn = ({ command, args, cwd, stdinText }) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.stdout.setEncoding = () => {};
     child.stderr.setEncoding = () => {};
     child.kill = () => {};
-    calls.push({ command, args, cwd, child });
+    calls.push({ command, args, cwd, stdinText, child });
     return child;
   };
   return { calls, spawnFn };
@@ -121,6 +121,21 @@ await step('proyecto de módulo: sigue usando --agent vega-gizmo', async () => {
   assert.deepEqual(R.calls[2].args.slice(0, 3), ['run', '--agent', 'vega-gizmo']);
   assert.equal(R.calls[2].cwd, MODULE_CWD);
   R.calls[2].child.emit('exit', 0, null);
+  await flush();
+});
+
+await step('mensaje largo del chat: viaja por stdin', async () => {
+  const longMessage = 'y'.repeat(6500);
+  const result = await manager.chat('__gizmo__', { cwd: BASE, message: longMessage });
+  assert.equal(result.ok, true, `chat falló: ${result.error}`);
+  const call = R.calls.at(-1);
+  assert.ok(
+    typeof call.stdinText === 'string' && call.stdinText.includes(longMessage),
+    'el mensaje largo debe viajar por stdin'
+  );
+  assert.ok(!call.args.includes(longMessage), 'el mensaje no debe ir en la línea de comandos');
+  assert.equal(call.args.at(-1), 'json', 'tras --format json no hay posicional');
+  call.child.emit('exit', 0, null);
   await flush();
 });
 

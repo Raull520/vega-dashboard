@@ -53,14 +53,14 @@ async function step(label, fn) {
  */
 function createRecordingSpawn() {
   const calls = [];
-  const spawnFn = ({ command, args, cwd }) => {
+  const spawnFn = ({ command, args, cwd, stdinText }) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.stdout.setEncoding = () => {};
     child.stderr.setEncoding = () => {};
     child.kill = () => {};
-    calls.push({ command, args, cwd, child });
+    calls.push({ command, args, cwd, stdinText, child });
     return child;
   };
   return { calls, spawnFn };
@@ -258,6 +258,62 @@ await step('adjuntos: rechaza más de 3 y archivos de más de ~8 MB', async () =
   });
   assert.equal(tooLarge.ok, false);
   assert.match(tooLarge.error, /too large/);
+});
+
+await step('mensaje largo: viaja por stdin y no por la línea de comandos', async () => {
+  const D = createRecordingSpawn();
+  const pmD = new ProcessManager({ maxConcurrency: 0, spawnFn: D.spawnFn });
+
+  // Corto: sigue como argumento posicional (comportamiento actual). El
+  // `stdinText` es `null` (no `undefined`): el bridge usa `null` como centinela
+  // de "sin stdin" (`let stdinText = null` en processManager).
+  await pmD.runPrompt({ projectId: 'p-short', cwd: PROJECT_CWD, message: 'corto' });
+  assert.equal(D.calls[0].args.at(-1), 'corto');
+  assert.equal(D.calls[0].stdinText, null);
+  D.calls[0].child.emit('exit', 0, null);
+
+  // Largo: viaja por stdin y NO aparece en los argumentos.
+  const longMessage = 'x'.repeat(6500) + ' FIN';
+  const result = await pmD.runPrompt({ projectId: 'p-long', cwd: PROJECT_CWD, message: longMessage });
+  assert.equal(result.ok, true, `runPrompt falló: ${result.error}`);
+  const call = D.calls[1];
+  assert.equal(call.stdinText, longMessage, 'el mensaje completo debe viajar por stdin');
+  assert.ok(!call.args.includes(longMessage), 'el mensaje no debe ir en la línea de comandos');
+  assert.ok(call.args.includes('--thinking'), 'los flags siguen presentes');
+  call.child.emit('exit', 0, null);
+
+  // Solo en Windows: un mensaje corto de puras comillas infla el entrecomillado
+  // y tampoco entra en la línea de comandos (lo cubre commandLineFits).
+  if (process.platform === 'win32') {
+    const quoted = '"'.repeat(5900);
+    const r = await pmD.runPrompt({ projectId: 'p-quote', cwd: PROJECT_CWD, message: quoted });
+    assert.equal(r.ok, true, `runPrompt falló: ${r.error}`);
+    const c = D.calls[2];
+    assert.equal(c.stdinText, quoted, 'las comillas infladas también van por stdin');
+    c.child.emit('exit', 0, null);
+  }
+});
+
+await step('spawnCommand: stdinText llega intacto al hijo (a través de cmd.exe)', async () => {
+  const fixture = path.join(__dirname, 'echo-stdin.js');
+  const payload = 'línea con acentos ñ\n'.repeat(1500);
+  const output = await new Promise((resolve, reject) => {
+    const child = spawnCommand({
+      command: process.execPath,
+      args: [fixture],
+      cwd: process.cwd(),
+      stdinText: payload
+    });
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (data) => { stdout += data; });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) resolve(stdout);
+      else reject(new Error(`echo-stdin exited with ${code}`));
+    });
+  });
+  assert.equal(output, payload, 'stdin debe llegar byte a byte');
 });
 
 await step('quoting (spawnCommand): rutas con espacios y mensajes con comillas llegan intactos', async () => {
