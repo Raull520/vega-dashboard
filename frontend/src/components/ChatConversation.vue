@@ -64,6 +64,11 @@ const props = defineProps({
 
 const emit = defineEmits(['answer']);
 
+// Tope de crecimiento (112px ≈ 5 líneas a `leading-5`) del campo "otra
+// respuesta": crece con el texto y recién ahí scrollea, igual que los
+// compositores principales del dashboard (no se corre hacia la derecha).
+const ANSWER_MAX_HEIGHT = 112;
+
 // Contenedor scrolleable para el auto-scroll.
 const scroller = ref(null);
 
@@ -192,6 +197,8 @@ const answered = ref(false);
 const selectedIndex = ref(-1);
 // Texto libre cuando la opción elegida es del tipo "otra respuesta".
 const freeText = ref('');
+// Referencia al campo de texto libre (para auto-ajustar su alto).
+const freeTextarea = ref(null);
 
 // Opciones visibles: hay al menos dos, el usuario todavía no respondió y no es un
 // conjunto ya descartado.
@@ -241,6 +248,33 @@ function sendAnswer() {
   emit('answer', answer);
   selectedIndex.value = -1;
   freeText.value = '';
+}
+
+/**
+ * Ajusta el alto del campo "otra respuesta" a su contenido, hasta un tope. Así
+ * arranca a la altura base y crece de forma prolija cuando el texto es largo,
+ * en vez de correrse horizontalmente como un input de una sola línea.
+ */
+function autoGrowFreeText() {
+  const element = freeTextarea.value;
+  if (!element) {
+    return;
+  }
+  element.style.height = 'auto';
+  element.style.height = `${Math.min(element.scrollHeight, ANSWER_MAX_HEIGHT)}px`;
+}
+
+/** Refresca el alto del campo mientras se escribe. */
+function handleFreeTextInput() {
+  autoGrowFreeText();
+}
+
+/** Enter envía la respuesta; Shift+Enter inserta un salto de línea. */
+function handleFreeTextKeydown(event) {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    sendAnswer();
+  }
 }
 
 // Al llegar una pregunta NUEVA, reiniciamos la selección y volvemos a mostrar
@@ -435,16 +469,20 @@ watch(
         </button>
       </div>
 
-      <!-- Opción "otra respuesta": al elegirla, el usuario escribe la suya. -->
-      <input
+      <!-- Opción "otra respuesta": al elegirla, el usuario escribe la suya.
+           Es un textarea que crece verticalmente (hasta ~5 líneas) y recién
+           ahí scrollea, igual que los compositores principales. -->
+      <textarea
         v-if="selectedIsFree"
+        ref="freeTextarea"
         v-model="freeText"
-        type="text"
-        class="mt-1.5 w-full rounded-md border border-sky/70 bg-ice/50 px-2 py-1 text-xs text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
+        rows="1"
+        class="mt-1.5 h-9 max-h-28 w-full resize-none overflow-y-auto rounded-md border border-sky/70 bg-ice/50 px-2 py-1.5 text-xs leading-5 text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
         placeholder="Escribí tu respuesta…"
         aria-label="Otra respuesta"
-        @keyup.enter="sendAnswer"
-      />
+        @keydown="handleFreeTextKeydown"
+        @input="handleFreeTextInput"
+      ></textarea>
 
       <div class="mt-1.5 flex justify-end">
         <button
