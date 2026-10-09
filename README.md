@@ -112,6 +112,13 @@ La salida queda en `frontend/dist/`.
    módulo** en la grilla. Gizmo además **resume las tareas** en la conversación.
    Cuando un worker necesita una decisión, la pregunta aparece en el panel
    **Gestor de tareas** (su propio botón en el menú radial) y se responde ahí.
+7. El satélite **Servicios** (menú radial) abre un **overlay grande** para
+   **consultar y probar** las APIs OpenAPI/Swagger internas. Lista las rutas de
+   Swagger cargadas, muestra los endpoints agrupados por tag con un buscador,
+   arma un **formulario adaptativo desde el spec** (parámetros, cabeceras y
+   cuerpo) y los **prueba de verdad**: los métodos que modifican piden
+   confirmación y el **bridge hace de proxy** para evitar el CORS del navegador
+   contra los hosts de la LAN.
 
 ### Detección de proyectos
 
@@ -140,9 +147,10 @@ El layout es de altura completa: la **grilla de proyectos** ocupa todo el centro
 (una tarjeta por módulo cargado, cada una con su conversación/consola y su barra
 de comando) y un **menú radial flotante** con el avatar de Gizmo abre, de a un
 panel por vez, los módulos, el chat principal, los subagentes, el gestor de
-tareas, el consumo y la configuración visual. La grilla muestra siempre **2
-módulos por fila** (2 columnas) sin importar el tamaño de la pantalla, y los
-extra bajan con scroll. Cada tarjeta se puede poner en **modo foco** para
+tareas, el consumo, los servicios (como overlay grande) y la configuración
+visual. La grilla muestra siempre **2 módulos por fila** (2 columnas) sin
+importar el tamaño de la pantalla, y los extra bajan con scroll. Cada tarjeta se
+puede poner en **modo foco** para
 trabajar solo en ese módulo a pantalla completa, mientras los demás siguen en
 segundo plano.
 
@@ -316,7 +324,7 @@ vega-dashboard/
 │     ├─ main.js
 │     ├─ style.css
 │     ├─ composables/useBridge.js
-│     └─ components/         # ProjectGrid, ProjectCard, ModulePicker, MainConsole, ConsoleDrawer, CommandInput, CommandPalette, ChatConversation, ThoughtBlock, ModelPicker, ModulesPanel, UntaskedModulesPicker, TaskManagerPanel, SubagentsPanel, ConsumptionPanel, VisualSettingsPanel, RadialMenu
+│     └─ components/         # ProjectGrid, ProjectCard, ModulePicker, MainConsole, ConsoleDrawer, CommandInput, CommandPalette, ChatConversation, ThoughtBlock, ModelPicker, ModulesPanel, UntaskedModulesPicker, TaskManagerPanel, SubagentsPanel, ConsumptionPanel, ServicesPanel, VisualSettingsPanel, RadialMenu
 ├─ package.json
 ├─ AGENTS.md
 └─ README.md

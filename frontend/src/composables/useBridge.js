@@ -103,6 +103,108 @@ export async function fetchCommands() {
 }
 
 /**
+ * Lista las APIs Swagger administradas por el panel de Servicios
+ * (GET /api/services). Devuelve `{ ok: true, apis: [...] }` o, ante cualquier
+ * error, `{ ok: false, error }`. Nunca lanza.
+ */
+export async function fetchServiceApis() {
+  try {
+    const response = await fetch(`${resolveHttpBase()}/api/services`);
+    const data = await response.json();
+    if (!response.ok || data?.ok === false) {
+      return { ok: false, error: data?.error || `Services request failed (${response.status})` };
+    }
+    return { ok: true, apis: Array.isArray(data?.apis) ? data.apis : [] };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+/**
+ * Agrega una API por su ruta de Swagger UI (POST /api/services). El bridge
+ * intenta resolver su título/versión/endpoints reales leyendo el spec. Nunca
+ * lanza: devuelve `{ ok: true, api }` o `{ ok: false, error }`.
+ */
+export async function addServiceApi({ url, title } = {}) {
+  try {
+    const response = await fetch(`${resolveHttpBase()}/api/services`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, title })
+    });
+    const data = await response.json();
+    if (!response.ok || data?.ok === false) {
+      return { ok: false, error: data?.error || `Add service failed (${response.status})` };
+    }
+    return { ok: true, api: data?.api || null };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+/**
+ * Elimina una API de la lista (DELETE /api/services?url=…). Nunca lanza:
+ * devuelve `{ ok: true }` o `{ ok: false, error }`.
+ */
+export async function removeServiceApi(url) {
+  try {
+    const response = await fetch(
+      `${resolveHttpBase()}/api/services?url=${encodeURIComponent(url)}`,
+      { method: 'DELETE' }
+    );
+    const data = await response.json();
+    if (!response.ok || data?.ok === false) {
+      return { ok: false, error: data?.error || `Remove service failed (${response.status})` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+/**
+ * Resuelve y resume el spec de una API (GET /api/services/spec). `refresh`
+ * fuerza a ignorar la cache en memoria del bridge. La carga puede tardar
+ * varios segundos (arma el formulario de hasta 2445 endpoints). Nunca lanza:
+ * devuelve `{ ok: true, spec, fetchedAt }` o `{ ok: false, error }`.
+ */
+export async function fetchServiceSpec(url, refresh = false) {
+  try {
+    const params = new URLSearchParams({ url });
+    if (refresh) {
+      params.set('refresh', '1');
+    }
+    const response = await fetch(`${resolveHttpBase()}/api/services/spec?${params.toString()}`);
+    const data = await response.json();
+    if (!response.ok || data?.ok === false) {
+      return { ok: false, error: data?.error || `Spec request failed (${response.status})` };
+    }
+    return { ok: true, spec: data?.spec || null, fetchedAt: data?.fetchedAt || Date.now() };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+/**
+ * Ejecuta un request real contra el servicio por medio del proxy del bridge
+ * (POST /api/services/request), que evita el CORS del navegador. Devuelve el
+ * resultado parseado — `{ ok, status, timeMs, headers, body }` o
+ * `{ ok: false, error }` — sin lanzar.
+ */
+export async function runServiceRequest(payload) {
+  try {
+    const response = await fetch(`${resolveHttpBase()}/api/services/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    return await response.json();
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+/**
  * Composable que mantiene la conexión con el bridge y todo el estado del
  * centro de operaciones (proyectos, estados, logs, concurrencia).
  */

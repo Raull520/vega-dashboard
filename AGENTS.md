@@ -44,7 +44,9 @@ vega-dashboard/
 │  │  ├─ gizmoParts.js          # Traduce partes JSONL (reasoning/tool/subagente) a logs
 │  │  ├─ gizmoTokens.js         # Store local del token vivo de Gizmo (gitignored)
 │  │  ├─ gizmoAgent.js          # Sincroniza agents/gizmo.md como vega-gizmo.md global
-│  │  └─ logClassify.js         # Clasifica líneas de log (pensamiento vs gentle)
+│  │  ├─ logClassify.js         # Clasifica líneas de log (pensamiento vs gentle)
+│  │  ├─ services.js            # Resuelve/parsea specs OpenAPI/Swagger (descubrimiento, $ref, formulario, fetch en memoria)
+│  │  └─ serviceApis.js         # Persiste la lista de APIs (gitignored) y utilidades del proxy de prueba
 │  └─ scripts/
 │     ├─ check-quoting.js       # Verifica el entrecomillado de Windows
 │     ├─ fake-opencode.js       # Doble de prueba (imprime sus argumentos)
@@ -99,6 +101,7 @@ vega-dashboard/
 │        ├─ TaskManagerPanel.vue # Gestor de tareas: workers de Gizmo en curso
 │        ├─ SubagentsPanel.vue  # Subagentes (delegaciones `task`) en vivo
 │        ├─ ConsumptionPanel.vue # Monitoreo de consumo (modelo, tokens, costo)
+│        ├─ ServicesPanel.vue   # Panel Servicios: explorador y probador de APIs OpenAPI (overlay grande)
 │        ├─ VisualSettingsPanel.vue # Configuración visual (paleta + buscador por nombre; el modo va en la cabecera)
 │        ├─ ThemeModeToggle.vue # Toggle claro/oscuro compacto (cabecera del panel)
 │        ├─ ModulePicker.vue    # Modal para elegir qué proyectos cargar como módulos
@@ -362,11 +365,17 @@ El orden de los satélites lo fija el array `PANELS` de `RadialMenu.vue`:
 | Subagentes (`fa-robot`) | `subagents` | `SubagentsPanel.vue` | Delegaciones `task` en vivo (estado, duración y respuesta) |
 | Gestor de tareas (`fa-list-check`) | `tasks` | `TaskManagerPanel.vue` | Workers de Gizmo en curso (una fila por módulo, con la pregunta y su caja de respuesta) |
 | Monitoreo de Consumo (`fa-gauge-high`) | `consumption` | `ConsumptionPanel.vue` | Modelo, variante, tokens y costo por proyecto activo |
+| Servicios (`fa-satellite-dish`) | `services` | `ServicesPanel.vue` | Explorador y probador de APIs Swagger/OpenAPI: lista de rutas, buscador + acordeón por tag, formulario adaptativo desde el spec, **Probar** y visor de respuesta + historial |
 | Configuración visual (`fa-palette`) | `visual` | `VisualSettingsPanel.vue` | Elección de paleta (con buscador por nombre) y modo |
 
 El panel arranca **abierto en Módulos** (`activePanel = 'modules'`); cerrar el
 menú colapsa el panel activo. Cerrar/abrir **no reinicia la sesión** (el estado
 vive en `useBridge.js` y la sesión en el bridge, no en el DOM).
+
+El satélite **Servicios** es la excepción al panel flotante chico: al elegirlo,
+`App.vue` monta `ServicesPanel.vue` como **overlay grande** de nivel superior
+(hermano del menú radial, con `overlay-panel` activo) y el menú **no** dibuja su
+caja chica. El botón de Gizmo y los satélites siguen visibles y funcionando.
 
 **Grilla y modo foco**: la grilla muestra **2 módulos por fila** (2 columnas)
 sin importar la pantalla; los extra bajan con scroll vertical manteniendo el
@@ -427,6 +436,11 @@ Además del WebSocket, el bridge expone rutas HTTP por `fetch`.
 | GET    | `/api/sessions`    | query `directory`         | `{ ok: true, sessions: [ { id, title, updated, created } ] }`                    |
 | GET    | `/api/session/messages` | query `directory`, `id` | `{ ok: true, messages: [ { role, text, ts, images? } ] }`                     |
 | DELETE | `/api/sessions`    | query `directory`, `id`   | `{ ok: true }`                                                                    |
+| GET    | `/api/services`    | —                         | `{ ok, apis: [ { url, title, version, paths } ] }`                               |
+| POST   | `/api/services`    | `{ url, title? }`         | `{ ok, api }`                                                                    |
+| DELETE | `/api/services`    | query `url`               | `{ ok }`                                                                         |
+| GET    | `/api/services/spec` | query `url`, `refresh` | `{ ok, spec, fetchedAt }` (spec = `{ title, version, openapi, apiBase, tags, endpoints: [ { method, path, summary, tags, params, requestBody, form } ] }`) |
+| POST   | `/api/services/request` | `{ method, url, headers?, body?, timeoutMs? }` | `{ ok, status, timeMs, headers, body }`                             |
 
 `GET /api/commands` lista los **slash-commands** disponibles (ver la sección
 *Slash-commands*). El `name` es el archivo de comando sin `.md` y la
@@ -469,6 +483,54 @@ persiste en `bridge/data/gizmo-tokens.json` (gitignored) y lo inyecta en
 `process.env` con `applyToEnv()`. Devuelve `{ ok: true, environment }` o
 `{ ok: false, error }` (por ejemplo `HTTP 401`). **Nunca** devuelve ni registra
 el token.
+
+### Panel de Servicios (explorador Swagger/OpenAPI)
+
+El satélite **Servicios** (`fa-satellite-dish`) del menú radial abre
+`ServicesPanel.vue` como **overlay grande** (no el panel flotante chico) para
+**consultar y probar** las APIs OpenAPI/Swagger internas. El bridge las expone
+por las rutas `/api/services*` (ver el *Contrato REST*), que son REST puro: **no**
+pasan por `runLimiter` ni lanzan ningún proceso de `opencode`.
+
+- **Lista administrada (metadatos livianos).** `GET/POST/DELETE /api/services`
+  mantienen la lista de rutas de Swagger. Cada entrada guarda solo
+  `{ url, title, version, paths }`, **no** el spec. Se persiste en
+  `bridge/data/service-apis.json` (**gitignored**) y se **siembra con las 7 APIs
+  conocidas** la primera vez (o si el archivo no existe o no es un JSON válido).
+  Un archivo con `[]` **no** se re-siembra: respeta que el usuario haya borrado
+  todo. Al agregar una API, el bridge intenta resolver su título/versión/cantidad
+  real de endpoints con el spec; si la red falla, conserva lo provisto.
+- **Sin cache persistente.** `GET /api/services/spec?url=&refresh=` **re-fetch
+  siempre** por defecto, así un servicio nuevo aparece sin borrar cache a mano.
+  La única cache es **en memoria** (TTL de 5 min, por sesión del bridge) para no
+  re-bajar specs de varios MB en cada tecla; el botón **Actualizar** del panel
+  manda `refresh=1` y la ignora. El sello *"actualizado hace X"* sale de
+  `fetchedAt`. Nada se guarda en disco más allá de los metadatos.
+- **Formulario adaptativo desde el spec.** El bridge **aplana** los `$ref` (con
+  guarda de ciclos, porque los specs tienen cientos de schemas y referencias
+  anidadas) y entrega a cada endpoint su `form` **ya resuelto**: en el navegador
+  no se resuelve ningún `$ref`. El mapeo schema → control es `string` → input de
+  texto, `string` + `enum` → `<select>`, formatos `uuid`/`date-time`/`date`/
+  `password`/`email` → su control, `integer`/`number` → numérico, `boolean` →
+  checkbox, `array` → filas repetibles (+ / −) y `object`/`$ref` → fieldset
+  anidado recursivo. Los campos **obligatorios** llevan `*` y se validan antes de
+  enviar. Las secciones se separan por `query`/`path`/`header`/`cookie`/`body`.
+- **Proxy (por qué pasa por el bridge).** El navegador **no puede** llamar a los
+  hosts de la LAN directamente (CORS); el bridge sí (Node, lado servidor) → mismo
+  patrón que `opencode` y la API de Acme. `POST /api/services/request`
+  ejecuta el request real y devuelve `{ status, timeMs, headers, body }` (timeout
+  de 20 s por defecto; el cuerpo se parsea como JSON si se puede, si no como
+  texto).
+- **Probar (opción A).** Ejecuta **de verdad**: `GET`/`HEAD` corren directo y los
+  métodos que modifican (`POST`/`PUT`/`PATCH`/`DELETE`) piden **confirmación**
+  mostrando método, URL y cuerpo antes de disparar. La respuesta se ve con
+  status/tiempo, cabeceras plegables y JSON formateado (con botón **Copiar**), y
+  cada prueba queda en el **historial** (método, ruta, cuándo y qué devolvió).
+
+El panel arma la URL final con el `apiBase` del spec + el path (sustituyendo los
+`{param}` de ruta) + la query, y colorea el badge por método (rojo solo en
+`DELETE`). Los endpoints se agrupan por **tag** con un cupo por grupo (con
+*Mostrar más*) para no renderizar miles de filas de una sola vez.
 
 ### Slash-commands (`/comando`)
 

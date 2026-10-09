@@ -27,6 +27,7 @@ import TaskManagerPanel from './components/TaskManagerPanel.vue';
 import SubagentsPanel from './components/SubagentsPanel.vue';
 import ConsumptionPanel from './components/ConsumptionPanel.vue';
 import VisualSettingsPanel from './components/VisualSettingsPanel.vue';
+import ServicesPanel from './components/ServicesPanel.vue';
 import ThemeModeToggle from './components/ThemeModeToggle.vue';
 
 // Claves de localStorage PROPIAS de Vega para la lista de módulos cargados, el
@@ -517,12 +518,22 @@ watch(gizmoTargets, (targets) => {
       @close="pickerOpen = false"
     />
 
+    <!-- Servicios: overlay GRANDE de nivel superior (no el panel chico del menú
+         radial). Se dibuja como hermano, igual que el modal de módulos; al
+         cerrarlo se limpia `activePanel` sin reiniciar ninguna sesión. -->
+    <ServicesPanel
+      v-if="activePanel === 'services'"
+      @close="handleClosePanel"
+    />
+
     <!-- Menú radial: botón flotante + satélites + panel activo (slot). El
          contenido del slot lo decide `activePanel`. Va al final para quedar por
-         encima del resto. -->
+         encima del resto. Cuando el panel activo es Servicios (overlay propio),
+         el menú no dibuja su caja chica. -->
     <RadialMenu
       :open="menuOpen"
       :active-panel="activePanel"
+      :overlay-panel="activePanel === 'services'"
       :fetch-tasks="fetchGizmoTasks"
       @toggle="handleMenuToggle"
       @select-panel="handleSelectPanel"

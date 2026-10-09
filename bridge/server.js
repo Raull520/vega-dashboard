@@ -12,6 +12,11 @@
  *  - GET  /api/gizmo/tasks  → resumen de tareas pendientes (DEMO/APP)
  *  - GET  /api/gizmo/tokens → { ok, environments: [{ name, configured }] }
  *  - POST /api/gizmo/tokens → valida y persiste el token de un entorno
+ *  - GET  /api/services         → { ok, apis: [...] } (lista de APIs Swagger)
+ *  - POST /api/services         → agrega una API y resuelve sus metadatos
+ *  - DELETE /api/services       → elimina una API por URL
+ *  - GET  /api/services/spec    → resuelve y resume el spec de una API
+ *  - POST /api/services/request → proxy de prueba (ejecuta el request real)
  *
  * WebSocket: ws://localhost:<PORT>/ws
  */
@@ -30,6 +35,8 @@ import { syncGizmoAgent } from './src/gizmoAgent.js';
 import { listSessions, exportSessionMessages, deleteSession } from './src/sessions.js';
 import { listCommands } from './src/commands.js';
 import { readModelCatalog } from './src/models.js';
+import { fetchSpec, summarizeSpec, buildFormModel } from './src/services.js';
+import { listApis, addApi, updateApiMeta, removeApi, executeRequest } from './src/serviceApis.js';
 import { ProcessManager } from './src/processManager.js';
 import { GizmoManager } from './src/gizmoManager.js';
 import { createRunLimiter } from './src/runLimiter.js';
@@ -245,6 +252,85 @@ app.delete('/api/sessions', async (req, res) => {
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || 'Session delete failed' });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Servicios: explorador de APIs OpenAPI/Swagger.
+// La lista de rutas se persiste en `bridge/data/service-apis.json` (NO
+// versionado). El bridge hace de proxy porque el navegador no puede llamar a los
+// hosts de la LAN (CORS). Todo es REST: no se agrega ningún `type` de WebSocket,
+// y estas llamadas NO pasan por `runLimiter` (no lanzan ningún proceso de
+// `opencode`).
+// ---------------------------------------------------------------------------
+
+// Lista de APIs cargadas.
+app.get('/api/services', (_req, res) => {
+  res.json({ ok: true, apis: listApis() });
+});
+
+// Agrega una API por su ruta de Swagger UI. Tras guardarla, intenta resolver el
+// título/versión/cantidad de endpoints REALES con el spec; si la red falla,
+// conserva lo que se haya provisto (o vacío).
+app.post('/api/services', async (req, res) => {
+  const { url, title } = req.body || {};
+  const added = addApi({ url, title });
+  if (!added.ok) {
+    return res.status(400).json({ ok: false, error: added.error });
+  }
+  try {
+    const { spec } = await fetchSpec(added.api.url, { refresh: true });
+    const summary = summarizeSpec(spec, added.api.url);
+    const updated = updateApiMeta(added.api.url, {
+      title: summary.title || added.api.title,
+      version: summary.version,
+      paths: summary.endpoints.length
+    });
+    return res.json({ ok: true, api: updated.api || added.api });
+  } catch {
+    // Sin red: la API queda igual con el título provisto (si lo hubo).
+    return res.json({ ok: true, api: added.api });
+  }
+});
+
+// Elimina una API por su URL.
+app.delete('/api/services', (req, res) => {
+  const result = removeApi(req.query.url);
+  if (!result.ok) {
+    return res.status(400).json({ ok: false, error: result.error });
+  }
+  res.json({ ok: true });
+});
+
+// Resuelve y resume el spec de una API. `refresh=1` ignora la cache EN MEMORIA
+// (no hay cache en disco: cada consulta puede traer un servicio nuevo) y actualiza
+// los metadatos persistidos.
+app.get('/api/services/spec', async (req, res) => {
+  const url = req.query.url;
+  try {
+    const { spec, sourceUrl } = await fetchSpec(url, { refresh: req.query.refresh === '1' });
+    const summary = summarizeSpec(spec, sourceUrl || url);
+    // Cada endpoint viaja con su modelo de formulario adaptativo YA resuelto
+    // (los `$ref` y enums se aplanan en el bridge, no en el navegador).
+    for (const endpoint of summary.endpoints) {
+      endpoint.form = buildFormModel(spec, endpoint, endpoint.method);
+    }
+    updateApiMeta(url, {
+      title: summary.title,
+      version: summary.version,
+      paths: summary.endpoints.length
+    });
+    res.json({ ok: true, spec: summary, fetchedAt: Date.now() });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: err.message || 'No se pudo obtener el spec' });
+  }
+});
+
+// Proxy de prueba: ejecuta un request real desde el bridge para evitar el CORS
+// del navegador. Devuelve el resultado de `executeRequest` tal cual.
+app.post('/api/services/request', async (req, res) => {
+  const { method, url, headers, body, timeoutMs } = req.body || {};
+  const result = await executeRequest({ method, url, headers, body, timeoutMs });
+  res.json(result);
 });
 
 // ---------------------------------------------------------------------------
