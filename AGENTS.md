@@ -89,6 +89,7 @@ vega-dashboard/
 │        ├─ MainConsole.vue     # Chat/terminal del objetivo (panel flotante del menú radial)
 │        ├─ ConsoleDrawer.vue   # Panel de logs plegable (consola oscura)
 │        ├─ CommandInput.vue    # Campo para escribir una instrucción (adjuntos + paleta)
+│        ├─ LongTextModal.vue   # Modal para agregar textos largos (JSON) al mensaje
 │        ├─ CommandPalette.vue  # Paleta de slash-commands compartida por los compositores
 │        ├─ RadialMenu.vue      # Botón flotante de Gizmo + satélites + panel activo
 │        ├─ ModulesPanel.vue    # Panel Módulos: con tareas / sin tareas + concurrencia + token
@@ -98,7 +99,7 @@ vega-dashboard/
 │        ├─ TaskManagerPanel.vue # Gestor de tareas: workers de Gizmo en curso
 │        ├─ SubagentsPanel.vue  # Subagentes (delegaciones `task`) en vivo
 │        ├─ ConsumptionPanel.vue # Monitoreo de consumo (modelo, tokens, costo)
-│        ├─ VisualSettingsPanel.vue # Configuración visual (paleta; el modo va en la cabecera)
+│        ├─ VisualSettingsPanel.vue # Configuración visual (paleta + buscador por nombre; el modo va en la cabecera)
 │        ├─ ThemeModeToggle.vue # Toggle claro/oscuro compacto (cabecera del panel)
 │        ├─ ModulePicker.vue    # Modal para elegir qué proyectos cargar como módulos
 │        ├─ ModelPicker.vue     # Selector de IA (modelo + variante) por objetivo
@@ -131,10 +132,14 @@ de `@theme` en `frontend/src/style.css`; cada token genera utilidades de Tailwin
 (por ejemplo `bg-ice`, `text-night`, `border-sky`). El tema se compone de una
 **paleta** (familia de color) y un **modo** (claro u oscuro):
 
-- **Paletas**: **50 en total**, cada una con su versión clara y oscura: `blue`
-  (Paleta #1), `teal` (Paleta #2) y **48 generadas** (`p01`..`p48`, mostradas
-  como `Paleta #3`..`Paleta #50`). La metadata (id, nombre, muestra de 6 tonos)
-  vive en `frontend/src/utils/palettes.js`.
+- **Paletas**: **100 en total** (`p01`..`p98` más las 2 base). **Cada una tiene
+  un NOMBRE de tema** (Nord, Tokyo Night, Dracula, Gruvbox, Kanagawa, Nightfox,
+  Darcula, Ubuntu, … y `Arctic Ice`/`Sea Glass` para las base): el panel las
+  muestra por ese nombre, **no** por un número. La metadata (id, nombre de tema,
+  muestra de los **9 colores principales**: la rampa de 6 más 3 acentos
+  secundarios) vive en `frontend/src/utils/palettes.js`. El panel
+  **Configuración visual** tiene un **buscador por nombre** que filtra la grilla
+  en vivo.
 - **Modos**: `light` (claro) y `dark` (oscuro).
 
 La combinación se aplica como `data-theme="<paleta>-<modo>"` en `<html>`
@@ -144,20 +149,29 @@ en `localStorage['vega:theme']` (los valores viejos `light`/`dark` migran a
 El avatar de Gizmo cambia por **modo**: claro `gizmo.png`, oscuro
 `gizmo-invertido.png`.
 
-Cada paleta es un juego de **6 tonos**. Los tokens de color de cada paleta × modo
-se generan con un script (luminancia WCAG + HSL) que detecta la **familia de
-color dominante** (el grupo de matices con más croma): el **armazón** (fondo,
-textos, bordes, botones) se deriva de esa familia —así el tema se ve coherente—,
-el color más vivo fuera de la familia queda como **acento**, y los que sobran
-pasan a acentos secundarios (modo oscuro y glow). Deriva `mist` y el glow, y arma
-el modo oscuro como escala de elevación, **verificando contraste** de texto y
-acentos. Su salida vive entre los marcadores `@generated:palettes:start/end` en
+Cada tema es una **paleta COMPLETA** (como un tema de VSCode), no un juego de 6
+tonos: declara su lista `colors` (todos sus colores reales) y un `hero` (su color
+protagonista o *héroe*). Los tokens de color de cada paleta × modo se generan con
+un script (luminancia WCAG + HSL): los **neutros** de la paleta (los colores de
+baja croma) arman el **armazón** (fondo, textos, bordes, botones) —se detecta su
+familia de matiz dominante para que el tema se vea coherente—; el **héroe
+declarado** es el acento (`steel`), fiel a su matiz real y **anti-neón**: su
+saturación se dosifica con topes suaves (**≤ 0.68** en claro, **≤ 0.58** en
+oscuro) y su luminosidad solo se ajusta para el contraste WCAG; los colores vivos
+que sobran se usan como **acentos secundarios** (texto acentuado y glow). El
+**modo oscuro reutiliza el MISMO matiz** del acento (atenuado), no un color
+sobrante. Deriva `mist` y el glow. **El modo oscuro NO es una inversión**: es una **escala de elevación**
+armada con el matiz de los neutros (el canvas es el más oscuro de las superficies;
+las tarjetas/paneles suben un escalón), **verificando contraste** de texto y
+acentos.
+Su salida vive entre los marcadores `@generated:palettes:start/end` en
 `style.css` (**no se edita a mano**; ver
-`odd/tasks/theme-palettes-and-task-toasts.md`). Se regenera con
+`odd/tasks/palette-recuration.md`). Se regenera con
 `npm run generate:palettes` (`frontend/scripts/generate-palettes.mjs`); tiene un
-modo `--audit` que reporta ramp, croma, elevación y choque de matiz. Para sumar
-una paleta alcanza con agregar sus 6 tonos a `NEW_PALETTES`/`ADDED_PALETTES` y
-correrlo.
+modo `--audit` que reporta ramp, croma, elevación y choque de matiz. La curaduría
+vigente vive **entera** en `NEW_PALETTES` (el único listado de curación): cada
+entrada declara `{ name, colors, hero }`, así que para sumar una paleta alcanza
+con agregar su nombre, su lista de colores y su héroe y correr el script.
 
 Tokens base de la paleta `blue`:
 
@@ -302,6 +316,9 @@ Puntos clave:
   proyecto correcto.
 - Las líneas que mencionan `gentle-ai` se marcan con `stream: "gentle"` y
   ponen el estado del proyecto en `gentle-running`.
+- **Mensajes largos por stdin.** Los mensajes que superan `STDIN_MESSAGE_CHARS`
+  (~6000; o que no entran en la línea de comandos de Windows) viajan por stdin
+  en vez de como argumento posicional (ver *Textos largos*).
 
 ### Shell del dashboard (layout)
 
@@ -345,7 +362,7 @@ El orden de los satélites lo fija el array `PANELS` de `RadialMenu.vue`:
 | Subagentes (`fa-robot`) | `subagents` | `SubagentsPanel.vue` | Delegaciones `task` en vivo (estado, duración y respuesta) |
 | Gestor de tareas (`fa-list-check`) | `tasks` | `TaskManagerPanel.vue` | Workers de Gizmo en curso (una fila por módulo, con la pregunta y su caja de respuesta) |
 | Monitoreo de Consumo (`fa-gauge-high`) | `consumption` | `ConsumptionPanel.vue` | Modelo, variante, tokens y costo por proyecto activo |
-| Configuración visual (`fa-palette`) | `visual` | `VisualSettingsPanel.vue` | Elección de paleta y modo |
+| Configuración visual (`fa-palette`) | `visual` | `VisualSettingsPanel.vue` | Elección de paleta (con buscador por nombre) y modo |
 
 El panel arranca **abierto en Módulos** (`activePanel = 'modules'`); cerrar el
 menú colapsa el panel activo. Cerrar/abrir **no reinicia la sesión** (el estado
@@ -819,6 +836,16 @@ cada uno. El bridge los escribe en archivos temporales bajo
 `--file <ruta absoluta>`. Los temporales se borran (best-effort) al terminar la
 ejecución.
 
+**Textos largos.** Si el texto supera ~6000 caracteres, el compositor lo
+**avisa** y el envío es seguro: los mensajes que superan ese largo (o que no
+entrarían en la línea de comandos de Windows) viajan por **stdin**, que
+`opencode run` lee completo cuando no es una TTY; ya no existe el error "La
+línea de comandos es demasiado larga". Además, el botón **Agregar texto**
+(`fa-file-lines`, junto al clip) abre un modal para pegar una respuesta larga
+(por ejemplo un JSON) con acciones **Formatear JSON** y **Minificar JSON**; el
+texto se agrega al final del mensaje. La lógica vive en `LongTextModal.vue` y
+el umbral espeja `STDIN_MESSAGE_CHARS` del bridge.
+
 **Selección de agente** (en `processManager.runPrompt`), por orden de prioridad:
 
 1. El `agent` explícito que venga en el payload.
@@ -885,6 +912,10 @@ viven las apps servidas por nginx.
   en la consola) llegaba truncado. `spawnCommand.js` **normaliza los saltos de
   línea del argumento a espacios** (`normalizeWindowsArg`) antes de armar la
   línea de comando. Esto también arregla los turnos de chat de Gizmo.
+- **"La línea de comandos es demasiado larga."**: era el tope de `cmd.exe`
+  (~8191 caracteres). Ya no debería aparecer: los mensajes largos viajan por
+  stdin (ver *Textos largos*). Si igual lo ves, reiniciá el bridge para tomar el
+  código nuevo.
 - **No se ve la respuesta de OpenCode**: revisá la consola del módulo. Si
   aparece `[spawn error]`, probablemente `opencode` no está en el PATH.
 - **OpenCode se queda "trabajando" y nunca responde**: `opencode run` NO lee
