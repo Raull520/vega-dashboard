@@ -146,10 +146,6 @@ function toggle(item) {
     <header
       class="flex flex-wrap items-center gap-1.5 border-b border-sky/50 bg-mist/60 px-3 py-2 text-[10px] font-semibold"
     >
-      <span class="flex items-center gap-1 text-navy">
-        <i class="fa-solid fa-robot text-steel" aria-hidden="true"></i>
-        Subagentes
-      </span>
       <span class="ml-auto rounded-full bg-ice px-2 py-0.5 text-navy">{{ counts.run }} run</span>
       <span class="rounded-full bg-mist px-2 py-0.5 text-mid">{{ counts.done }} done</span>
       <span

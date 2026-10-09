@@ -2,7 +2,7 @@
  * generate-palettes.mjs
  * ---------------------------------------------------------------------------
  * Responsabilidad: generar los temas de color de Vega a partir de los juegos de
- * 6 tonos definidos en NEW_PALETTES. Escribe la metadata en
+ * 6 tonos definidos en NEW_PALETTES y ADDED_PALETTES. Escribe la metadata en
  * `src/utils/palettes.js` y los bloques `[data-theme="<paleta>-<modo>"]` entre
  * los marcadores `@generated:palettes` de `src/style.css`, verificando contraste
  * (WCAG) para texto y acentos.
@@ -65,7 +65,6 @@ function reachContrast(bg, fg, target) {
   }
   return cur;
 }
-const maxSat = (arr) => arr.reduce((best, c) => (hsl(c).s > hsl(best).s ? c : best), arr[0]);
 
 // ------------------------------------------------------------------ palettes
 const NEW_PALETTES = [
@@ -102,25 +101,70 @@ const NEW_PALETTES = [
   ['#dc4a5c', '#94b4d4', '#771022', '#6889a3', '#b0bfd0', '#2c475c']
 ];
 
-// Nombres: numeracion simple. El orden del listado NO implica jerarquia.
+// Paletas agregadas despues (12). Se saltan si su set de 6 tonos ya existe.
+const ADDED_PALETTES = [
+  ['#b44c4c', '#c5807f', '#741414', '#a46d5c', '#acbcc4', '#2c4d55'],
+  ['#ef6224', '#f6a976', '#6f2825', '#ac7961', '#d1baab', '#264743'],
+  ['#c03c4d', '#d45468', '#761431', '#233a6e', '#7a1e2d', '#562c38'],
+  ['#cc3444', '#f8a9ae', '#551923', '#847087', '#b17c90', '#4b384b'],
+  ['#ec6f0e', '#6cccfc', '#9a4804', '#5c9ca1', '#9fc4d5', '#2e5e45'],
+  ['#0987a3', '#aee2fc', '#1c839d', '#5791a7', '#d7bab6', '#3a606d'],
+  ['#ef810a', '#f8dc94', '#970504', '#a37653', '#cfb8b4', '#543628'],
+  ['#365388', '#f7bfb1', '#041f4d', '#5b7fa1', '#a5b4cf', '#3a425d'],
+  ['#f76548', '#f7aa79', '#041a38', '#ac4f61', '#c78e99', '#2c3c54'],
+  ['#f65c05', '#fc9665', '#047c94', '#a65c54', '#c28884', '#305461'],
+  ['#21b4db', '#80dbed', '#042c84', '#52a499', '#d1d6e4', '#245444'],
+  ['#ec8c70', '#fcb974', '#75260f', '#6f798d', '#a2ccd3', '#3c536f'],
+  ['#e5dcc3', '#2b53a6', '#cca68a', '#3f98bf', '#802122', '#e2deda'],
+  ['#d6a092', '#a74023', '#ba5e3a', '#8fa0bd', '#7686a5', '#61697e'],
+  ['#418cbc', '#d0af9d', '#6a1f19', '#a46c58', '#afcad5', '#573129'],
+  ['#22dff8', '#fcbe7e', '#046f87', '#916e62', '#d5bda9', '#542c44'],
+  ['#06bcb3', '#e6d787', '#048280', '#a47f62', '#b1abd4', '#304c5a']
+];
 
-// Construye los tokens claro/oscuro de una paleta de 6 tonos.
+// Paletas base NO generadas (su CSS es a mano); swatch = sus 6 tonos claros.
+const BASE_PALETTES = [
+  { id: 'blue', swatch: ['#c1e8ff', '#7da0ca', '#5483b3', '#2b4b85', '#052659', '#021024'] },
+  { id: 'teal', swatch: ['#e6f4f4', '#6ba3be', '#0c969c', '#274d60', '#032f30', '#031716'] }
+];
+
+// Clave de comparacion de una paleta: sus 6 tonos como set normalizado.
+const setKey = (pal) => pal.map((c) => c.toLowerCase()).sort().join(',');
+
+// Construye los tokens claro/oscuro de una paleta de 6 tonos. Los roles se
+// asignan buscando ARMONIA: superficies por luminancia, acento por croma, botones
+// analogos al acento, texto neutro y bordes afines al fondo. Los 6 tonos base se
+// usan siempre (permutacion); `mist`, `glow` y la escala oscura son sub-tonos.
 function buildTokens(pal) {
+  const chroma = (c) => { const h = hsl(c); return h.s * (1 - Math.abs(2 * h.l - 1)); };
+  const rgba = (hex, a) => { const [r, g, b] = hexToRgb(hex); return `rgba(${r}, ${g}, ${b}, ${a})`; };
   const sorted = [...pal].sort((a, b) => lum(a) - lum(b)); // ascendente: oscuro -> claro
-  let [night, navy, mid, steel, sky, ice] = sorted;
-  // Claro: normalizacion de luminosidad + contraste (ice primero: es la referencia).
-  ice = setL(ice, Math.max(hsl(ice).l, 0.9));
-  const mist = setL(ice, Math.min(0.975, hsl(ice).l + 0.045));
-  sky = setL(sky, Math.max(hsl(sky).l, 0.72));
-  night = reachContrast(ice, setL(night, Math.min(hsl(night).l, 0.16)), 8);
-  steel = reachContrast('#ffffff', setL(steel, 0.5), 3);
-  mid = reachContrast(ice, setL(mid, Math.min(hsl(mid).l, 0.4)), 5);
-  navy = reachContrast('#ffffff', setL(navy, Math.min(hsl(navy).l, 0.28)), 4.5);
-  const light = { night, navy, mid, steel, sky, ice, mist };
+  const darkest = sorted[0];
+  const lightest = sorted[5];
+  const middle = sorted.slice(1, 5);
 
-  // Oscuro: escala de elevacion con el matiz dominante de la paleta.
-  const dom = maxSat(pal);
-  const domH = hsl(dom).h;
+  // steel (acento) = el tono mas cromatico. El resto se asigna por LUMINANCIA
+  // (ramp limpio): navy = el mas oscuro, mid = el medio, sky = el mas claro.
+  const steelSrc = middle.reduce((best, c) => (chroma(c) > chroma(best) ? c : best), middle[0]);
+  const rest = middle.filter((c) => c !== steelSrc).sort((a, b) => lum(a) - lum(b));
+  const navySrc = rest[0];
+  const midSrc = rest[1];
+  const skySrc = rest[2];
+
+  // Claro: normalizacion de luminosidad + contraste (ice primero: es la referencia).
+  let ice = setS(setL(lightest, Math.max(hsl(lightest).l, 0.9)), Math.min(hsl(lightest).s, 0.65));
+  const mist = setL(ice, Math.min(0.975, hsl(ice).l + 0.045));
+  let night = reachContrast(ice, setL(darkest, Math.min(hsl(darkest).l, 0.16)), 8);
+  let steel = reachContrast('#ffffff', setS(setL(steelSrc, 0.5), Math.max(hsl(steelSrc).s, 0.5)), 3);
+  let mid = reachContrast(ice, setS(setL(midSrc, Math.min(hsl(midSrc).l, 0.42)), Math.min(hsl(midSrc).s, 0.6)), 5);
+  let sky = reachContrast(ice, setS(setL(skySrc, Math.max(hsl(skySrc).l, 0.72)), Math.min(hsl(skySrc).s, 0.55)), 1.6);
+  let navy = reachContrast('#ffffff', setS(setL(navySrc, Math.min(hsl(navySrc).l, 0.3)), Math.max(hsl(navySrc).s, 0.5)), 4.5);
+  // Degradado sutil del fondo: bloom casi blanco con el matiz de la paleta.
+  const glow = rgba(mix(ice, '#ffffff', 0.68), 0.9);
+  const light = { night, navy, mid, steel, sky, ice, mist, glow };
+
+  // Oscuro: escala de elevacion con el matiz del acento (identidad de la paleta).
+  const domH = hsl(steel).h;
   const darkSurface = (l, s) => fromHsl(domH, s, l);
   const iceD = reachContrast('#ffffff', darkSurface(0.13, 0.32), 12); // canvas (oscuro)
   const nightD = setL(iceD, 0.075);
@@ -135,7 +179,8 @@ function buildTokens(pal) {
   const hover = setL(navyD, Math.max(0.22, hsl(navyD).l - 0.1));
   const canvasTop = setL(iceD, hsl(iceD).l - 0.028);
   const canvasBottom = setL(iceD, hsl(iceD).l + 0.03);
-  const dark = { night: nightD, navy: navyD, mid: midD, steel: steelD, sky: skyD, ice: iceD, white: whiteD, mist: mistD, textStrong, textAccent, hover, canvasTop, canvasBottom };
+  const glowDark = rgba(mix(iceD, '#ffffff', 0.3), 0.07);
+  const dark = { night: nightD, navy: navyD, mid: midD, steel: steelD, sky: skyD, ice: iceD, white: whiteD, mist: mistD, textStrong, textAccent, hover, canvasTop, canvasBottom, glow: glowDark };
 
   const diagnostics = {
     'light night/ice': contrast(light.night, light.ice),
@@ -160,6 +205,7 @@ const css = (t, d) => {
   out += `  --color-sky: ${t.light.sky};\n`;
   out += `  --color-ice: ${t.light.ice};\n`;
   out += `  --color-mist: ${t.light.mist};\n`;
+  out += `  --vg-glow: ${t.light.glow};\n`;
   out += `}\n`;
   out += `[data-theme="${t.id}-dark"] {\n`;
   out += `  --color-night: ${t.dark.night};\n`;
@@ -175,27 +221,50 @@ const css = (t, d) => {
   out += `  --vg-hover: ${t.dark.hover};\n`;
   out += `  --vg-canvas-top: ${t.dark.canvasTop};\n`;
   out += `  --vg-canvas-bottom: ${t.dark.canvasBottom};\n`;
+  out += `  --vg-glow: ${t.dark.glow};\n`;
   out += `}\n`;
   return out;
 };
 
-const results = NEW_PALETTES.map((pal, i) => {
+// Saltamos las paletas agregadas cuyo set de 6 tonos ya existe (contra las base
+// y contra las previas), y reportamos las duplicadas.
+const knownSets = new Set([...NEW_PALETTES, ...BASE_PALETTES.map((b) => b.swatch)].map(setKey));
+const duplicatePalettes = [];
+const uniqueAdded = ADDED_PALETTES.filter((pal) => {
+  const key = setKey(pal);
+  if (knownSets.has(key)) {
+    duplicatePalettes.push(pal);
+    return false;
+  }
+  knownSets.add(key);
+  return true;
+});
+
+const generatedInput = [...NEW_PALETTES, ...uniqueAdded];
+const results = generatedInput.map((pal, i) => {
   const id = `p${String(i + 1).padStart(2, '0')}`;
   return { id, pal, ...buildTokens(pal) };
 });
 
-// Nombres: "Paleta #N" (el orden no implica jerarquia).
-for (const r of results) {
-  r.label = `Paleta #${Number(r.id.slice(1))}`;
-}
+// Metadata completa: blue (#1), teal (#2) y las generadas (#3..). La numeracion
+// es por posicion en la lista; el orden NO implica jerarquia de color.
+const META = [
+  ...BASE_PALETTES.map((base) => ({ id: base.id, swatch: base.swatch })),
+  ...results.map((r) => ({
+    id: r.id,
+    swatch: [r.light.ice, r.light.sky, r.light.steel, r.light.mid, r.light.navy, r.light.night]
+  }))
+];
+META.forEach((m, i) => {
+  m.label = `Paleta #${i + 1}`;
+});
+const labelById = new Map(META.map((m) => [m.id, m.label]));
 
 let cssSection = '';
-for (const r of results) cssSection += css(r, r.label);
+for (const r of results) cssSection += css(r, labelById.get(r.id));
 
 // --------------------------------------------------------------- palettes.js
-const blue = { id: 'blue', label: 'Azul', swatch: ['#c1e8ff', '#5483b3', '#021024'] };
-const teal = { id: 'teal', label: 'Teal', swatch: ['#e6f4f4', '#0c969c', '#031716'] };
-const newEntries = results.map((r) => `  { id: '${r.id}', label: '${r.label}', swatch: ['${r.light.ice}', '${r.light.steel}', '${r.light.night}'] }`).join(',\n');
+const entry = (m) => `  { id: '${m.id}', label: '${m.label}', swatch: ${JSON.stringify(m.swatch)} }`;
 const js = `/**
  * palettes.js
  * ---------------------------------------------------------------------------
@@ -203,12 +272,12 @@ const js = `/**
  * 6 tonos; se aplica como data-theme="<id>-<modo>" (claro/oscuro) y los tokens
  * viven en style.css. Este modulo lo comparten useTheme.js y VisualSettingsPanel.
  *
- * swatch = [fondo claro, acento, texto oscuro] para la muestra del panel.
+ * swatch = los 6 tonos claros de la paleta (rampa claro -> oscuro) para la muestra.
+ *
+ * GENERADO por scripts/generate-palettes.mjs; no editar a mano.
  */
 export const PALETTES = [
-  { id: '${blue.id}', label: '${blue.label}', swatch: ${JSON.stringify(blue.swatch)} },
-  { id: '${teal.id}', label: '${teal.label}', swatch: ${JSON.stringify(teal.swatch)} },
-${newEntries}
+${META.map(entry).join(',\n')}
 ];
 
 export const PALETTE_IDS = PALETTES.map((palette) => palette.id);
@@ -227,7 +296,13 @@ if (idx >= 0) style = style.slice(0, idx);
 fs.writeFileSync(CSS_FILE, style.trimEnd() + '\n\n' + block, 'utf8');
 
 // ----------------------------------------------------------------- diagnostics
-console.log(`palettes: ${results.length} new + blue/teal`);
+console.log(`palettes: ${META.length} totales (blue #1, teal #2 + ${results.length} generadas)`);
+if (duplicatePalettes.length > 0) {
+  console.log(`DUPLICADAS saltadas (${duplicatePalettes.length}):`);
+  for (const p of duplicatePalettes) console.log('  - ' + p.join(', '));
+} else {
+  console.log('duplicadas: ninguna');
+}
 const TARGETS = { 'light night/ice': 8, 'light mid/ice': 5, 'light white/navy': 4.5, 'light steel/white': 3, 'dark strong/ice': 9, 'dark mid/ice': 6, 'dark white/navy': 4.5, 'dark steel/ice': 4.5 };
 const mins = {};
 for (const r of results) for (const [k, v] of Object.entries(r.diagnostics)) mins[k] = Math.min(mins[k] ?? 99, v);
@@ -236,4 +311,45 @@ for (const [k, t] of Object.entries(TARGETS)) {
   console.log(`${m >= t ? 'OK  ' : 'MISS'} ${k}: min=${m.toFixed(2)} target=${t}`);
   if (m < t) for (const r of results) if (r.diagnostics[k] < t) console.log(`       - ${r.label}: ${r.diagnostics[k].toFixed(2)}`);
 }
-console.log('labels: ' + results.map((r) => r.label).join(', '));
+console.log('labels: ' + META.map((m) => m.label).join(', '));
+
+// ------------------------------------------------------------------- audit
+// Modo QA: evalua cada paleta generada (ramp, croma, fondos, elevacion, matices).
+if (process.argv.includes('--audit')) {
+  const sat = (hex) => hsl(hex).s;
+  const chroma = (hex) => { const h = hsl(hex); return h.s * (1 - Math.abs(2 * h.l - 1)); };
+  const hueDist = (a, b) => { const d = Math.abs((hsl(a).h - hsl(b).h) * 360); return d > 180 ? 360 - d : d; };
+  const ORDER = ['night', 'navy', 'mid', 'steel', 'sky', 'ice'];
+  console.log('\n=== AUDIT (43 generadas) ===');
+  const rows = results.map((r) => {
+    const flags = [];
+    const l = ORDER.map((k) => lum(r.light[k]));
+    // Ramp claro: debe subir; marcamos escalones planos o invertidos.
+    for (let i = 1; i < l.length; i += 1) {
+      if (l[i] - l[i - 1] < 0.015) flags.push(`flat:${ORDER[i - 1]}/${ORDER[i]}`);
+    }
+    if (chroma(r.light.ice) > 0.45) flags.push('bg-sat');
+    if (lum(r.light.ice) < 0.72) flags.push('bg-oscuro');
+    if (lum(r.light.night) > 0.075) flags.push('texto-claro');
+    if (chroma(r.light.steel) < 0.28) flags.push('acento-apagado');
+    if (chroma(r.dark.steel) < 0.3) flags.push('acento-dark-apagado');
+    if (lum(r.dark.mist) - lum(r.dark.white) < 0.012) flags.push('elev-plana');
+    if (lum(r.dark.sky) - lum(r.dark.mist) < 0.02) flags.push('elev-plana');
+    const hues = r.pal.map((c) => hsl(c).h * 360);
+    let spread = Math.max(...hues) - Math.min(...hues);
+    if (spread > 180) spread = 360 - spread;
+    if (spread > 150) flags.push('multicolor');
+    return { id: r.id, label: labelById.get(r.id), flags, iceC: chroma(r.light.ice), steelC: chroma(r.light.steel), spread, dNS: hueDist(r.light.navy, r.light.steel), dSI: hueDist(r.light.sky, r.light.ice) };
+  });
+  const flagged = rows.filter((r) => r.flags.length);
+  console.log(`con flags: ${flagged.length}/${rows.length}`);
+  for (const r of flagged) {
+    console.log(`  ${r.label} (${r.id}) [${r.flags.join(', ')}] iceC=${r.iceC.toFixed(2)} steelC=${r.steelC.toFixed(2)} spread=${r.spread.toFixed(0)}`);
+  }
+  const avgIce = rows.reduce((a, r) => a + r.iceC, 0) / rows.length;
+  const avgSteel = rows.reduce((a, r) => a + r.steelC, 0) / rows.length;
+  const avgSpread = rows.reduce((a, r) => a + r.spread, 0) / rows.length;
+  const avgNS = rows.reduce((a, r) => a + r.dNS, 0) / rows.length;
+  const avgSI = rows.reduce((a, r) => a + r.dSI, 0) / rows.length;
+  console.log(`promedios: iceC=${avgIce.toFixed(2)} steelC=${avgSteel.toFixed(2)} spread=${avgSpread.toFixed(0)} dMatiz(navy~steel)=${avgNS.toFixed(0)} dMatiz(sky~ice)=${avgSI.toFixed(0)}`);
+}

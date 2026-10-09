@@ -82,7 +82,7 @@ vega-dashboard/
 │     │  ├─ messageFormat.js    # Parseo/formateo de mensajes de la conversación
 │     │  ├─ moduleKey.js        # Clave normalizada de módulo (dedup)
 │     │  ├─ taskLabels.js       # Traduce estados/etiquetas de tareas al español
-│     │  └─ palettes.js         # Metadata de las 33 paletas (id, nombre, muestra)
+│     │  └─ palettes.js         # Metadata de las 50 paletas (id, nombre, muestra)
 │     └─ components/            # Piezas visuales reutilizables
 │        ├─ ProjectGrid.vue     # Grilla central: todos los módulos cargados a la vez
 │        ├─ ProjectCard.vue     # Un proyecto: cabecera + estado + conversación + comando
@@ -131,9 +131,10 @@ de `@theme` en `frontend/src/style.css`; cada token genera utilidades de Tailwin
 (por ejemplo `bg-ice`, `text-night`, `border-sky`). El tema se compone de una
 **paleta** (familia de color) y un **modo** (claro u oscuro):
 
-- **Paletas**: `blue` (la de siempre), `teal` (verde azulado) y **31 paletas
-  generadas** (`p01`..`p31`), cada una con su versión clara y oscura. La metadata
-  (id, nombre, muestra) vive en `frontend/src/utils/palettes.js`.
+- **Paletas**: **50 en total**, cada una con su versión clara y oscura: `blue`
+  (Paleta #1), `teal` (Paleta #2) y **48 generadas** (`p01`..`p48`, mostradas
+  como `Paleta #3`..`Paleta #50`). La metadata (id, nombre, muestra de 6 tonos)
+  vive en `frontend/src/utils/palettes.js`.
 - **Modos**: `light` (claro) y `dark` (oscuro).
 
 La combinación se aplica como `data-theme="<paleta>-<modo>"` en `<html>`

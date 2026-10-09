@@ -76,11 +76,7 @@ function formatNumber(value) {
 
 <template>
   <div class="flex h-full flex-col overflow-hidden">
-    <div class="flex items-center justify-between border-b border-sky/50 px-3 py-2">
-      <span class="flex items-center gap-1.5 text-[11px] font-semibold text-night">
-        <i class="fa-solid fa-gauge-high text-steel" aria-hidden="true"></i>
-        Monitoreo de Consumo
-      </span>
+    <div class="flex items-center justify-end border-b border-sky/50 px-3 py-2">
       <span class="console-font text-[10px] text-mid">
         Total: {{ formatNumber(totals.tokens) }} tokens · ${{ totals.cost.toFixed(4) }}
       </span>

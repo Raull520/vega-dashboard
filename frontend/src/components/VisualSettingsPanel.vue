@@ -24,7 +24,7 @@ const { palette, setPalette } = useTheme();
     </p>
 
     <h3 class="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-steel">Paleta</h3>
-    <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+    <div class="grid grid-cols-5 gap-2">
       <button
         v-for="option in PALETTES"
         :key="option.id"
@@ -48,8 +48,8 @@ const { palette, setPalette } = useTheme();
           <span class="truncate text-xs font-semibold text-night">{{ option.label }}</span>
         </span>
 
-        <!-- Muestra de la paleta: tres tonos representativos. -->
-        <span class="flex gap-1" aria-hidden="true">
+        <!-- Muestra de la paleta: los 6 tonos (rampa claro -> oscuro). -->
+        <span class="flex gap-0.5" aria-hidden="true">
           <span
             v-for="(color, index) in option.swatch"
             :key="index"

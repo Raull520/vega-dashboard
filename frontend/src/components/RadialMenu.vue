@@ -506,7 +506,7 @@ onBeforeUnmount(() => {
     :aria-pressed="activePanel === sat.id"
     @click="onSatelliteClick(sat.id)"
   >
-    <i class="fa-solid" :class="sat.icon" aria-hidden="true"></i>
+    <i class="fa-solid text-xl" :class="sat.icon" aria-hidden="true"></i>
   </button>
 
   <!-- Botón principal arrastrable con el avatar de Gizmo. La insignia muestra el
@@ -523,7 +523,7 @@ onBeforeUnmount(() => {
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
   >
-    <img :src="gizmoAvatar" alt="Gizmo" class="h-11 w-11 object-contain" draggable="false" />
+    <img :src="gizmoAvatar" alt="Gizmo" class="h-12 w-12 object-contain" draggable="false" />
     <!-- Insignia con el total de tareas pendientes (DEMO + APP). Roja solo si
          hay alguna en FAILED_TESTING. -->
     <span
