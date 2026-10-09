@@ -28,6 +28,7 @@ import ConsoleDrawer from './ConsoleDrawer.vue';
 import ChatConversation from './ChatConversation.vue';
 import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
 import ModelPicker from './ModelPicker.vue';
+import { useDrafts } from '../composables/useDrafts.js';
 
 // Objetivo virtual del orquestador gentle-ai (debe coincidir con el bridge).
 const MAIN_TARGET = '__main__';
@@ -110,16 +111,38 @@ const emit = defineEmits([
   'change-model'
 ]);
 
-// Texto del campo multilínea.
-const text = ref('');
+// Store singleton de borradores por objetivo (a nivel de módulo). El borrador
+// vive en el store con clave `props.target`, así sobrevive al remontaje del
+// panel al cerrarlo/cambiar de objetivo.
+const drafts = useDrafts();
+
+// Texto del campo multilínea. Lee/escribe el borrador del objetivo actual en el
+// store compartido (`__main__`, `__gizmo__` o un módulo).
+const text = computed({
+  get: () => drafts.getText(props.target),
+  set: (value) => drafts.setText(props.target, value)
+});
 // Objetivo seleccionado (id de proyecto o un objetivo virtual). Es un
 // computed con setter para que el padre sea el dueño del estado.
 const target = computed({
   get: () => props.target,
   set: (value) => emit('update:target', value)
 });
-// Adjuntos ya leídos a base64 y listos para enviar.
-const attachments = ref([]);
+// Adjuntos del objetivo actual: array reactivo del store (`push`/`splice` siguen
+// siendo reactivos).
+const attachments = computed(() => drafts.getAttachments(props.target));
+
+// Pre-creamos el borrador del objetivo (fuera del render) para que los getters
+// computados no muten el store durante la evaluación.
+watch(
+  () => props.target,
+  (key) => {
+    if (key) {
+      drafts.ensureDraft(key);
+    }
+  },
+  { immediate: true }
+);
 // Mensaje corto de estado ("→ Enviado a ...").
 const notice = ref('');
 // Referencias al input de archivos y al textarea.
@@ -419,7 +442,8 @@ function clearAttachments() {
       URL.revokeObjectURL(attachment.previewUrl);
     }
   }
-  attachments.value = [];
+  // El computed de `attachments` no es asignable: vaciamos el array del store.
+  drafts.setAttachments(props.target, []);
 }
 
 /** Abre el selector de archivos. */
@@ -624,6 +648,20 @@ function handleConversationAnswer(option) {
           >
             <i class="fa-solid fa-stop" aria-hidden="true"></i>
             Detener
+          </button>
+          <!-- Limpiar la conversación del chat principal. Limpia las burbujas y
+               las imágenes mostradas (el eco vive en el log); NO borra el
+               borrador del compositor. Deshabilitado si no hay mensajes. -->
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded border border-steel/70 bg-white px-2 py-0.5 text-[10px] font-semibold text-navy transition hover:bg-ice disabled:pointer-events-none disabled:opacity-40"
+            title="Limpiar la conversación"
+            aria-label="Limpiar la conversación"
+            :disabled="currentLogs.length === 0"
+            @click="emit('clear-logs', target)"
+          >
+            <i class="fa-solid fa-broom" aria-hidden="true"></i>
+            Limpiar
           </button>
         </template>
       </div>

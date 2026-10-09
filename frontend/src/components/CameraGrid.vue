@@ -82,10 +82,14 @@ const emit = defineEmits([
 // no dejar media pantalla vacía.
 const columns = computed(() => (props.modules.length >= 2 ? 2 : 1));
 
-// Estilo de la grilla: columnas calculadas y filas que reparten el alto.
+// Estilo de la grilla: columnas calculadas y filas con un mínimo alto (340px).
+// El mínimo debe ser >= el alto real de la tarjeta: si la fila se comprime a
+// `1fr` y la tarjeta desborda su track, se come el `gap-4` y las tarjetas se
+// tocan. Con este mínimo las filas NO se comprimen, se respeta la separación y
+// el contenedor scrollea en vertical cuando no entran.
 const gridStyle = computed(() => ({
   gridTemplateColumns: `repeat(${columns.value}, minmax(0, 1fr))`,
-  gridAutoRows: 'minmax(240px, 1fr)'
+  gridAutoRows: 'minmax(340px, 1fr)'
 }));
 
 // Módulo en foco, si el id coincide con uno cargado.
@@ -146,13 +150,19 @@ watch(
       </p>
     </div>
 
-    <!-- Grilla de proyectos con scroll propio. -->
+    <!-- Grilla de proyectos: filas con mínimo alto (no se comprimen), separación
+         visible entre tarjetas y scroll vertical propio cuando no entran. -->
     <div
       v-else
       class="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4"
       :style="gridStyle"
     >
-      <div v-for="(module, index) in modules" :id="'camera-' + module.id" :key="module.id" class="h-full min-h-0">
+      <div
+        v-for="(module, index) in modules"
+        :id="'camera-' + module.id"
+        :key="module.id"
+        class="h-full min-h-0 overflow-hidden"
+      >
         <CameraCard
           :module="module"
           :focused="false"

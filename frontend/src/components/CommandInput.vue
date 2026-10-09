@@ -19,8 +19,9 @@
  * paleta con los slash-commands disponibles (flechas para navegar, Enter/Tab
  * para elegir, Esc para cerrar). Elegir uno inserta `/nombre `.
  */
-import { nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import CommandPalette, { useCommandPalette } from './CommandPalette.vue';
+import { useDrafts } from '../composables/useDrafts.js';
 
 // Altura base de la fila del compositor (36px) y tope de crecimiento del
 // textarea (112px ≈ 5 líneas a `leading-5`, más el padding vertical), para que
@@ -50,12 +51,53 @@ const props = defineProps({
   allowCommands: {
     type: Boolean,
     default: true
+  },
+  // Clave del borrador en el store (`useDrafts`). Si no se indica, el
+  // compositor usa estado local (se pierde al remontar). Los módulos pasan su
+  // id para que el texto y los adjuntos sobrevivan a los remontajes.
+  draftKey: {
+    type: String,
+    default: ''
   }
 });
 
 const emit = defineEmits(['send']);
-// Texto que está escribiendo el usuario.
-const text = ref('');
+
+// Store singleton de borradores por objetivo (a nivel de módulo).
+const drafts = useDrafts();
+
+// Texto del compositor. Con `draftKey`, lee/escribe en el store compartido;
+// sin clave, usa un `ref` local (comportamiento original).
+const localText = ref('');
+const text = computed({
+  get: () => (props.draftKey ? drafts.getText(props.draftKey) : localText.value),
+  set: (value) => {
+    if (props.draftKey) {
+      drafts.setText(props.draftKey, value);
+    } else {
+      localText.value = value;
+    }
+  }
+});
+
+// Adjuntos del compositor. Con `draftKey`, devuelve el array reactivo del store
+// (`push`/`splice` siguen siendo reactivos); sin clave, el `ref` local.
+const localAttachments = ref([]);
+const attachments = computed(() =>
+  props.draftKey ? drafts.getAttachments(props.draftKey) : localAttachments.value
+);
+
+// Pre-creamos el borrador de la clave (fuera del render) para que los getters
+// computados no muten el store durante la evaluación.
+watch(
+  () => props.draftKey,
+  (key) => {
+    if (key) {
+      drafts.ensureDraft(key);
+    }
+  },
+  { immediate: true }
+);
 
 // Autocompletado de slash-commands (compartido con el Chat Principal).
 const {
@@ -75,8 +117,6 @@ onMounted(() => {
   }
 });
 
-// Adjuntos ya leídos a base64 y listos para enviar.
-const attachments = ref([]);
 // Mensaje corto de estado (por ejemplo, un archivo demasiado grande).
 const notice = ref('');
 // Referencias al input de archivos y al textarea.
@@ -143,7 +183,13 @@ function clearAttachments() {
       URL.revokeObjectURL(attachment.previewUrl);
     }
   }
-  attachments.value = [];
+  // El computed de `attachments` no es asignable: escribimos en su fuente (el
+  // store o el ref local).
+  if (props.draftKey) {
+    drafts.setAttachments(props.draftKey, []);
+  } else {
+    localAttachments.value = [];
+  }
 }
 
 /** Abre el selector de archivos. */

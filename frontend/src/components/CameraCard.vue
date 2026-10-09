@@ -306,7 +306,7 @@ async function removeSession(session) {
 
 <template>
   <article
-    class="flex h-full min-h-[260px] flex-col overflow-hidden rounded-xl bg-white transition hover:shadow-[0_2px_4px_rgba(2,16,36,0.06),0_16px_40px_-20px_rgba(2,16,36,0.4)]"
+    class="flex h-full min-h-0 flex-col overflow-hidden rounded-xl bg-white transition hover:shadow-[0_2px_4px_rgba(2,16,36,0.06),0_16px_40px_-20px_rgba(2,16,36,0.4)]"
     :class="[accentTheme.border, cardShadow]"
   >
     <!-- Cabecera: nombre, tipo, consumo de tokens y acciones del proyecto. -->
@@ -379,13 +379,14 @@ async function removeSession(session) {
         >
           <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i>
         </button>
-        <!-- Limpiar la conversación del módulo (solo si hay mensajes). -->
+        <!-- Limpiar la conversación del módulo. Siempre visible; deshabilitado
+             cuando todavía no hay mensajes. -->
         <button
-          v-if="logs.length > 0"
           type="button"
-          class="rounded p-1 text-steel transition hover:bg-ice hover:text-navy"
+          class="rounded p-1 text-steel transition hover:bg-ice hover:text-navy disabled:pointer-events-none disabled:opacity-40"
           title="Limpiar la consola"
           aria-label="Limpiar la consola"
+          :disabled="logs.length === 0"
           @click="emit('clear-logs', module.id)"
         >
           <i class="fa-solid fa-broom text-xs" aria-hidden="true"></i>
@@ -485,6 +486,7 @@ async function removeSession(session) {
     <footer class="shrink-0 border-t border-sky/50 px-3 py-2">
       <CommandInput
         allow-attachments
+        :draft-key="module.id"
         :disabled="moduleBusy"
         placeholder="Escribí una instrucción para este módulo"
         @send="handleSend"
