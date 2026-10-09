@@ -131,56 +131,104 @@ const BASE_PALETTES = [
 // Clave de comparacion de una paleta: sus 6 tonos como set normalizado.
 const setKey = (pal) => pal.map((c) => c.toLowerCase()).sort().join(',');
 
-// Construye los tokens claro/oscuro de una paleta de 6 tonos. Los roles se
-// asignan buscando ARMONIA: superficies por luminancia, acento por croma, botones
-// analogos al acento, texto neutro y bordes afines al fondo. Los 6 tonos base se
-// usan siempre (permutacion); `mist`, `glow` y la escala oscura son sub-tonos.
+// Construye los tokens claro/oscuro de una paleta de 6 tonos con ARMONIA FUERTE:
+//  - Se detecta la FAMILIA dominante (el grupo de matices con mas croma).
+//  - El "armazon" (night/navy/mid/sky/ice) se arma con esa familia -> coherente.
+//  - El color mas vivo fuera de la familia queda como ACENTO (steel); los que
+//    sobran van a acentos secundarios (steel del modo oscuro, text-accent, glow).
+//  - `mist`, `glow` y la escala oscura son sub-tonos derivados.
 function buildTokens(pal) {
   const chroma = (c) => { const h = hsl(c); return h.s * (1 - Math.abs(2 * h.l - 1)); };
+  const hueDist = (a, b) => { const d = Math.abs((hsl(a).h - hsl(b).h) * 360); return d > 180 ? 360 - d : d; };
   const rgba = (hex, a) => { const [r, g, b] = hexToRgb(hex); return `rgba(${r}, ${g}, ${b}, ${a})`; };
-  const sorted = [...pal].sort((a, b) => lum(a) - lum(b)); // ascendente: oscuro -> claro
-  const darkest = sorted[0];
-  const lightest = sorted[5];
-  const middle = sorted.slice(1, 5);
 
-  // steel (acento) = el tono mas cromatico. El resto se asigna por LUMINANCIA
-  // (ramp limpio): navy = el mas oscuro, mid = el medio, sky = el mas claro.
-  const steelSrc = middle.reduce((best, c) => (chroma(c) > chroma(best) ? c : best), middle[0]);
-  const rest = middle.filter((c) => c !== steelSrc).sort((a, b) => lum(a) - lum(b));
-  const navySrc = rest[0];
-  const midSrc = rest[1];
-  const skySrc = rest[2];
+  // 1) Familia dominante: el grupo (matiz +/-60) con mas croma total.
+  let family = null;
+  for (const c of pal) {
+    if (chroma(c) < 0.05) continue;
+    const weight = pal.filter((x) => hueDist(x, c) <= 60).reduce((sum, x) => sum + chroma(x), 0);
+    if (!family || weight > family.weight) family = { anchor: c, weight };
+  }
+  if (!family) family = { anchor: pal[0], weight: 0 };
 
-  // Claro: normalizacion de luminosidad + contraste (ice primero: es la referencia).
-  let ice = setS(setL(lightest, Math.max(hsl(lightest).l, 0.9)), Math.min(hsl(lightest).s, 0.65));
-  const mist = setL(ice, Math.min(0.975, hsl(ice).l + 0.045));
-  let night = reachContrast(ice, setL(darkest, Math.min(hsl(darkest).l, 0.16)), 8);
-  let steel = reachContrast('#ffffff', setS(setL(steelSrc, 0.5), Math.max(hsl(steelSrc).s, 0.5)), 3);
-  let mid = reachContrast(ice, setS(setL(midSrc, Math.min(hsl(midSrc).l, 0.42)), Math.min(hsl(midSrc).s, 0.6)), 5);
-  let sky = reachContrast(ice, setS(setL(skySrc, Math.max(hsl(skySrc).l, 0.72)), Math.min(hsl(skySrc).s, 0.55)), 1.6);
-  let navy = reachContrast('#ffffff', setS(setL(navySrc, Math.min(hsl(navySrc).l, 0.3)), Math.max(hsl(navySrc).s, 0.5)), 4.5);
-  // Degradado sutil del fondo: bloom casi blanco con el matiz de la paleta.
-  const glow = rgba(mix(ice, '#ffffff', 0.68), 0.9);
+  // Matiz/croma de la familia: promedio circular ponderado por croma (ignora grises).
+  const members = pal.filter((x) => hueDist(x, family.anchor) <= 60 && chroma(x) > 0.05);
+  const pool = members.length ? members : [family.anchor];
+  let vx = 0, vy = 0, cSum = 0, wSum = 0;
+  for (const x of pool) {
+    const w = Math.max(chroma(x), 0.05);
+    vx += Math.cos(hsl(x).h * Math.PI * 2) * w;
+    vy += Math.sin(hsl(x).h * Math.PI * 2) * w;
+    cSum += chroma(x);
+    wSum += w;
+  }
+  const anchorHue = (Math.atan2(vy, vx) / (Math.PI * 2) + 1) % 1;
+  const anchorChroma = Math.min(0.7, (cSum / wSum) * 1.15);
+
+  // 2) Reparto: acento = el mas vivo FUERA de la familia (o el mas vivo si la
+  //    paleta es de una sola familia); el resto de la familia arma el armazon;
+  //    los colores que sobran quedan como acentos secundarios.
+  const inFamily = (x) => hueDist(x, family.anchor) <= 60;
+  const outliers = pal.filter((x) => !inFamily(x));
+  const accentPool = outliers.length ? outliers : pal.filter(inFamily);
+  const steelSrc = [...accentPool].sort((a, b) => chroma(b) - chroma(a))[0];
+  const rest = pal.filter((x) => x !== steelSrc);
+  const chromePool = rest.filter(inFamily).sort((a, b) => lum(a) - lum(b));
+  const spare = rest.filter((x) => !inFamily(x)).sort((a, b) => chroma(b) - chroma(a));
+  const roleSrc = {
+    night: chromePool[0] || null,
+    navy: chromePool[1] || null,
+    mid: chromePool[2] || null,
+    sky: chromePool[3] || null,
+    ice: chromePool[4] || null
+  };
+  // Cada rol se lleva a su luminosidad objetivo (ramp limpio); si la familia no
+  // alcanza a cubrir 5 roles, el que falta se deriva del matiz de la familia.
+  const roleColor = (src, targetL, satCap, satFloor = 0) => {
+    if (src) {
+      return fromHsl(hsl(src).h, Math.min(Math.max(hsl(src).s, satFloor), satCap), targetL);
+    }
+    return fromHsl(anchorHue, Math.min(anchorChroma * 0.6, satCap), targetL);
+  };
+
+  // 3) Tema claro: armazon coherente + acento vivo.
+  let ice = roleColor(roleSrc.ice, 0.92, 0.6);
+  const mist = fromHsl(hsl(ice).h, Math.min(hsl(ice).s * 0.7 + 0.02, 0.3), Math.min(0.975, hsl(ice).l + 0.04));
+  let night = reachContrast(ice, roleColor(roleSrc.night, 0.14, 0.7), 8);
+  let navy = reachContrast('#ffffff', roleColor(roleSrc.navy, 0.22, 0.9, 0.5), 4.5);
+  let mid = reachContrast(ice, roleColor(roleSrc.mid, 0.42, 0.6), 5);
+  let sky = reachContrast(ice, roleColor(roleSrc.sky, 0.76, 0.5), 1.5);
+  let steel = reachContrast('#ffffff', fromHsl(hsl(steelSrc).h, Math.min(Math.max(hsl(steelSrc).s, 0.5), 0.95), 0.5), 3);
+  // Degradado sutil del fondo: bloom casi blanco con el matiz de un color que sobra.
+  const glow = rgba(mix('#ffffff', spare[3] || spare[0] || steelSrc, 0.2), 0.9);
   const light = { night, navy, mid, steel, sky, ice, mist, glow };
 
-  // Oscuro: escala de elevacion con el matiz del acento (identidad de la paleta).
-  const domH = hsl(steel).h;
+  // Oscuro: escala de elevacion con el matiz de la FAMILIA + acentos vivos.
+  const domH = anchorHue;
   const darkSurface = (l, s) => fromHsl(domH, s, l);
   const iceD = reachContrast('#ffffff', darkSurface(0.13, 0.32), 12); // canvas (oscuro)
   const nightD = setL(iceD, 0.075);
   const whiteD = setL(iceD, 0.185);
   const mistD = setL(iceD, 0.235);
   const skyD = setL(iceD, 0.34);
-  const steelD = reachContrast(iceD, setS(setL(steel, 0.66), Math.max(hsl(steel).s, 0.55)), 4.5);
+  const darkAccentSrc = spare[0] || steelSrc;
+  const textAccentSrc = spare[1] || darkAccentSrc;
+  const steelD = reachContrast(iceD, fromHsl(hsl(darkAccentSrc).h, Math.min(Math.max(hsl(darkAccentSrc).s, 0.55), 0.95), 0.66), 4.5);
   const midD = reachContrast(iceD, setS(setL(ice, 0.78), Math.min(hsl(ice).s, 0.4)), 6);
-  const navyD = reachContrast('#ffffff', setS(setL(navy, 0.44), Math.max(hsl(navy).s, 0.6)), 4.5);
+  const darkNavySrc = spare[2] || navy;
+  const navyD = reachContrast('#ffffff', fromHsl(hsl(darkNavySrc).h, Math.min(Math.max(hsl(darkNavySrc).s, 0.6), 0.95), 0.44), 4.5);
   const textStrong = setS(setL(mix(ice, '#ffffff', 0.75), 0.94), 0.15);
-  const textAccent = setL(steelD, 0.8);
+  const textAccent = fromHsl(hsl(textAccentSrc).h, Math.min(Math.max(hsl(textAccentSrc).s, 0.5), 0.9), 0.8);
   const hover = setL(navyD, Math.max(0.22, hsl(navyD).l - 0.1));
   const canvasTop = setL(iceD, hsl(iceD).l - 0.028);
   const canvasBottom = setL(iceD, hsl(iceD).l + 0.03);
   const glowDark = rgba(mix(iceD, '#ffffff', 0.3), 0.07);
   const dark = { night: nightD, navy: navyD, mid: midD, steel: steelD, sky: skyD, ice: iceD, white: whiteD, mist: mistD, textStrong, textAccent, hover, canvasTop, canvasBottom, glow: glowDark };
+
+  // Provenir: que color base alimenta cada token. Los 6 deben usarse al menos una
+  // vez entre el armazon (claro+oscuro), el acento y los acentos secundarios.
+  const used = new Set([...chromePool, steelSrc, ...spare.slice(0, 4)]);
+  const unusedBases = pal.filter((x) => !used.has(x));
 
   const diagnostics = {
     'light night/ice': contrast(light.night, light.ice),
@@ -192,7 +240,7 @@ function buildTokens(pal) {
     'dark white/navy': contrast('#ffffff', dark.navy),
     'dark steel/ice': contrast(dark.steel, dark.ice)
   };
-  return { light, dark, diagnostics, accent: light.steel };
+  return { light, dark, diagnostics, accent: light.steel, unusedBases };
 }
 
 const css = (t, d) => {
@@ -335,10 +383,20 @@ if (process.argv.includes('--audit')) {
     if (chroma(r.dark.steel) < 0.3) flags.push('acento-dark-apagado');
     if (lum(r.dark.mist) - lum(r.dark.white) < 0.012) flags.push('elev-plana');
     if (lum(r.dark.sky) - lum(r.dark.mist) < 0.02) flags.push('elev-plana');
-    const hues = r.pal.map((c) => hsl(c).h * 360);
-    let spread = Math.max(...hues) - Math.min(...hues);
-    if (spread > 180) spread = 360 - spread;
-    if (spread > 150) flags.push('multicolor');
+    // Ruido real: dispersion de matiz del ARMAZON (chrome), entre tonos con croma.
+    const chromeToks = ['night', 'navy', 'mid', 'sky', 'ice'].map((k) => r.light[k]);
+    const colorful = chromeToks
+      .map((c) => ({ h: hsl(c).h * 360, c: chroma(c) }))
+      .filter((x) => x.c > 0.08);
+    let spread = 0;
+    for (let i = 0; i < colorful.length; i += 1) {
+      for (let j = i + 1; j < colorful.length; j += 1) {
+        const d = Math.abs(colorful[i].h - colorful[j].h);
+        spread = Math.max(spread, d > 180 ? 360 - d : d);
+      }
+    }
+    if (spread > 70) flags.push('chrome-mezclado');
+    if (r.unusedBases.length > 0) flags.push(`sin-usar(${r.unusedBases.join(' ')})`);
     return { id: r.id, label: labelById.get(r.id), flags, iceC: chroma(r.light.ice), steelC: chroma(r.light.steel), spread, dNS: hueDist(r.light.navy, r.light.steel), dSI: hueDist(r.light.sky, r.light.ice) };
   });
   const flagged = rows.filter((r) => r.flags.length);

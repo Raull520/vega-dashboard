@@ -145,13 +145,19 @@ El avatar de Gizmo cambia por **modo**: claro `gizmo.png`, oscuro
 `gizmo-invertido.png`.
 
 Cada paleta es un juego de **6 tonos**. Los tokens de color de cada paleta × modo
-se generan con un script (luminancia relativa WCAG + HSL) que asigna los 6 tonos
-a `night`/`navy`/`mid`/`steel`/`sky`/`ice`, deriva `mist` y arma el modo oscuro
-como escala de elevación, **verificando contraste** de texto y acentos. Su salida
-vive entre los marcadores `@generated:palettes:start/end` en `style.css` (**no se
-edita a mano**; ver `odd/tasks/theme-palettes-and-task-toasts.md`). Se regenera
-con `npm run generate:palettes` (`frontend/scripts/generate-palettes.mjs`): para
-sumar una paleta alcanza con agregar sus 6 tonos a `NEW_PALETTES` y correrlo.
+se generan con un script (luminancia WCAG + HSL) que detecta la **familia de
+color dominante** (el grupo de matices con más croma): el **armazón** (fondo,
+textos, bordes, botones) se deriva de esa familia —así el tema se ve coherente—,
+el color más vivo fuera de la familia queda como **acento**, y los que sobran
+pasan a acentos secundarios (modo oscuro y glow). Deriva `mist` y el glow, y arma
+el modo oscuro como escala de elevación, **verificando contraste** de texto y
+acentos. Su salida vive entre los marcadores `@generated:palettes:start/end` en
+`style.css` (**no se edita a mano**; ver
+`odd/tasks/theme-palettes-and-task-toasts.md`). Se regenera con
+`npm run generate:palettes` (`frontend/scripts/generate-palettes.mjs`); tiene un
+modo `--audit` que reporta ramp, croma, elevación y choque de matiz. Para sumar
+una paleta alcanza con agregar sus 6 tonos a `NEW_PALETTES`/`ADDED_PALETTES` y
+correrlo.
 
 Tokens base de la paleta `blue`:
 
