@@ -10,6 +10,7 @@
     "dev:bridge": "npm --prefix bridge run dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "build:frontend": "npm --prefix frontend run build",
+    "generate:palettes": "npm --prefix frontend run generate:palettes",
     "check:quoting": "npm --prefix bridge run check:quoting",
     "check:agent-prompt": "npm --prefix bridge run test:agent-prompt"
   }

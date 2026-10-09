@@ -66,7 +66,7 @@ defineProps({
   // Límite actual de procesos simultáneos (0 = sin límite).
   maxConcurrency: {
     type: Number,
-    default: 3
+    default: 1
   }
 });
 

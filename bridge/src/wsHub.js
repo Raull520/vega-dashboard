@@ -18,13 +18,12 @@ import { WebSocketServer } from 'ws';
  * @param {object} options
  * @param {import('node:http').Server} options.server
  * @param {import('./processManager.js').ProcessManager} options.processManager
- * @param {(basePath: string) => Promise<{ basePath: string, projects: object[] }>} [options.scan]
  * @param {import('./gizmoManager.js').GizmoManager} [options.gizmoManager]
  * @param {(origin: string|undefined) => boolean} [options.isOriginAllowed]
  *   Predicado que decide si se acepta un `Origin` en el handshake. Si no se
  *   provee, se permite todo (el hub aislado no conoce la política del bridge).
  */
-export function createWsHub({ server, processManager, scan, gizmoManager, isOriginAllowed } = {}) {
+export function createWsHub({ server, processManager, gizmoManager, isOriginAllowed } = {}) {
   // Por defecto permitimos todos los orígenes; `server.js` inyecta la política
   // real (solo loopback) para bloquear orígenes remotos/ajenos.
   const allowOrigin = typeof isOriginAllowed === 'function' ? isOriginAllowed : () => true;
@@ -113,14 +112,6 @@ export function createWsHub({ server, processManager, scan, gizmoManager, isOrig
     const { type, payload = {} } = message || {};
 
     switch (type) {
-      // Activa un proyecto (reserva un lugar). No lanza ningún proceso.
-      case 'process:start': {
-        const result = processManager.activate(payload);
-        if (!result.ok) {
-          safeSend(socket, 'error', { message: result.error });
-        }
-        break;
-      }
       // Desactiva un proyecto y mata cualquier ejecución en curso.
       case 'process:stop': {
         const result = processManager.deactivate(payload.projectId);
@@ -235,20 +226,6 @@ export function createWsHub({ server, processManager, scan, gizmoManager, isOrig
         // re-empuja la cola, así que NO hay que volver a llamar `setMax` acá
         // (evita aplicarlo dos veces).
         processManager.setConcurrency(payload.max);
-        break;
-      }
-      // Pide un escaneo de proyectos por WebSocket.
-      case 'scan:request': {
-        if (typeof scan !== 'function') {
-          safeSend(socket, 'error', { message: 'Scan is not available on the bridge' });
-          break;
-        }
-        try {
-          const result = await scan(payload.basePath);
-          broadcast('scan:result', result);
-        } catch (err) {
-          safeSend(socket, 'error', { message: err.message || 'Scan failed' });
-        }
         break;
       }
       default:

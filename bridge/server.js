@@ -127,7 +127,6 @@ const hub = createWsHub({
   server,
   processManager,
   gizmoManager,
-  scan: scanProjects,
   isOriginAllowed: isLocalOrigin
 });
 

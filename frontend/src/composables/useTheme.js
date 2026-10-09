@@ -15,11 +15,12 @@
  * `useTheme()` comparte el mismo estado reactivo (no hay dos copias del tema).
  */
 import { computed, ref } from 'vue';
+import { PALETTE_IDS } from '../utils/palettes.js';
 
 // Clave de localStorage propia de Vega para el tema elegido.
 const THEME_KEY = 'vega:theme';
-// Paletas y modos soportados.
-const PALETTES = ['blue', 'teal'];
+// Paletas y modos soportados (la lista de paletas vive en utils/palettes.js).
+const PALETTES = PALETTE_IDS;
 const MODES = ['light', 'dark'];
 // Tema por defecto: la paleta actual en claro.
 const DEFAULT_THEME = { palette: 'blue', mode: 'light' };

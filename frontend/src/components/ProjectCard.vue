@@ -1,6 +1,6 @@
 <script setup>
 /**
- * CameraCard.vue
+ * ProjectCard.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: representar UN proyecto (un módulo cargado) dentro de la
  * grilla central. Muestra su consumo de tokens, su conversación en vivo

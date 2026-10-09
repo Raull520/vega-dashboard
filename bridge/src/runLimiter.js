@@ -23,10 +23,10 @@
  * (NaN, negativo, no numérico) cae al valor por defecto.
  *
  * @param {unknown} value
- * @param {number} [fallback=3]
+ * @param {number} [fallback=1]
  * @returns {number}
  */
-function normalizeMax(value, fallback = 3) {
+function normalizeMax(value, fallback = 1) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
 }
@@ -46,7 +46,7 @@ function normalizeMax(value, fallback = 3) {
  *   max: number
  * }}
  */
-export function createRunLimiter({ max = 3 } = {}) {
+export function createRunLimiter({ max = 1 } = {}) {
   let limit = normalizeMax(max);
   // Cupos ocupados ahora mismo.
   let active = 0;

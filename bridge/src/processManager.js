@@ -6,7 +6,8 @@
  *
  * Dos conceptos distintos, fáciles de confundir:
  *  - Proyecto ACTIVADO/VISIBLE: está cargado y visible en la grilla.
- *    NO consume ningún cupo de ejecución. Se activa con `process:start`.
+ *    NO consume ningún cupo de ejecución. Se activa automáticamente al recibir
+ *    un prompt.
  *  - Ejecución (run): un proceso hijo `opencode run` lanzado por un prompt.
  *    Se dispara con `agent:prompt` y consume un cupo del limitador compartido.
  *
@@ -48,8 +49,8 @@ const OPENCODE_RUN_ARGS = ['run'];
 const RUN_FLAGS = ['--thinking', '--print-logs'];
 
 // Objetivo virtual de la consola principal. Representa al orquestador gentle-ai:
-// NO es un proyecto real, así que no ocupa un lugar de concurrencia ni necesita
-// `process:start`. Se usa como `projectId` de la consola principal.
+// NO es un proyecto real, así que no ocupa un lugar de concurrencia.
+// Se usa como `projectId` de la consola principal.
 export const MAIN_TARGET = '__main__';
 
 /** Estados posibles que se emiten para un proyecto. */
@@ -97,15 +98,15 @@ export class ProcessManager extends EventEmitter {
      *   }
      * }>}
      */
-    this.cameras = new Map();
+    this.projects = new Map();
   }
 
   /** Cantidad de proyectos activados (visibles en la grilla; no consumen cupo). */
   activeCount() {
-    return [...this.cameras.values()].filter(
-      (camera) =>
-        !camera.virtual &&
-        (camera.status === STATUS.ACTIVE || camera.status === STATUS.GENTLE_RUNNING)
+    return [...this.projects.values()].filter(
+      (project) =>
+        !project.virtual &&
+        (project.status === STATUS.ACTIVE || project.status === STATUS.GENTLE_RUNNING)
     ).length;
   }
 
@@ -121,12 +122,12 @@ export class ProcessManager extends EventEmitter {
 
   /** ¿El proyecto está activado? */
   isActive(projectId) {
-    return this.cameras.has(projectId);
+    return this.projects.has(projectId);
   }
 
   /** ¿Hay una ejecución de `opencode run` en curso para este proyecto? */
   isRunActive(projectId) {
-    return Boolean(this.cameras.get(projectId)?.run);
+    return Boolean(this.projects.get(projectId)?.run);
   }
 
   /**
@@ -141,11 +142,11 @@ export class ProcessManager extends EventEmitter {
     if (!cwd) {
       return { ok: false, error: 'cwd is required' };
     }
-    if (this.cameras.has(projectId)) {
+    if (this.projects.has(projectId)) {
       return { ok: true, alreadyActive: true };
     }
 
-    this.cameras.set(projectId, {
+    this.projects.set(projectId, {
       cwd,
       status: STATUS.ACTIVE,
       hasRun: false,
@@ -162,29 +163,29 @@ export class ProcessManager extends EventEmitter {
    * adjuntos temporales. Si se mató un proceso, el estado final es `stopped`.
    */
   deactivate(projectId) {
-    const camera = this.cameras.get(projectId);
-    if (!camera) {
+    const project = this.projects.get(projectId);
+    if (!project) {
       return { ok: false, error: `Project ${projectId} is not active` };
     }
 
     let killed = false;
-    if (camera.run) {
-      camera.run.stopping = true;
+    if (project.run) {
+      project.run.stopping = true;
       // Matamos el ÁRBOL (cmd.exe + opencode); un `child.kill()` solo mataría el
       // `cmd.exe` y dejaría el `opencode` huérfano corriendo.
-      killProcessTree(camera.run.child);
+      killProcessTree(project.run.child);
       killed = true;
     }
 
     // Si la ejecución estaba esperando cupo, cancelamos su turno (no hay proceso
     // que matar) y limpiamos los adjuntos temporales que había escrito.
-    if (camera.pending) {
-      camera.pending.cancel();
-      this.#cleanupFiles(camera.pending.tempFiles);
-      camera.pending = null;
+    if (project.pending) {
+      project.pending.cancel();
+      this.#cleanupFiles(project.pending.tempFiles);
+      project.pending = null;
     }
 
-    this.cameras.delete(projectId);
+    this.projects.delete(projectId);
     this.emit('state', { projectId, status: killed ? STATUS.STOPPED : STATUS.IDLE });
     return { ok: true };
   }
@@ -194,8 +195,8 @@ export class ProcessManager extends EventEmitter {
    *
    * - Proyecto real: si no estaba activado, se activa primero (solo
    *   visibilidad, sin consumir cupo).
-   * - Objetivo virtual `__main__` (orquestador gentle-ai): NO consume cupo ni
-   *   necesita `process:start`. Corre en el `cwd` recibido, fuera del limitador.
+   * - Objetivo virtual `__main__` (orquestador gentle-ai): NO consume cupo.
+   *   Corre en el `cwd` recibido, fuera del limitador.
    * - Si ya hay una ejecución en curso O esperando cupo para el mismo objetivo,
    *   se rechaza (ocupado). Esto NO es un rechazo por capacidad.
    * - Si no hay cupo, el prompt queda en una cola FIFO y arranca solo cuando se
@@ -234,10 +235,10 @@ export class ProcessManager extends EventEmitter {
     // Aseguramos que exista el "proyecto" (estado por objetivo). El objetivo
     // virtual se crea directo; un proyecto real pasa por `activate` (solo
     // visibilidad: ya no se rechaza por capacidad).
-    if (!this.cameras.has(projectId)) {
+    if (!this.projects.has(projectId)) {
       if (isMain) {
         const mainCwd = cwd || process.env.VEGA_WORKSPACE_ROOT || process.cwd();
-        this.cameras.set(projectId, {
+        this.projects.set(projectId, {
           cwd: mainCwd,
           status: STATUS.ACTIVE,
           hasRun: false,
@@ -254,19 +255,19 @@ export class ProcessManager extends EventEmitter {
       }
     }
 
-    const camera = this.cameras.get(projectId);
+    const project = this.projects.get(projectId);
     // Chequeo de "ocupado": no permitimos dos ejecuciones a la vez para la misma
     // proyecto. Cuenta como ocupado tanto una ejecución EN CURSO (`run`) como una
     // que está ESPERANDO cupo (`pending`). No es un rechazo por capacidad.
-    if (camera.run || camera.pending) {
+    if (project.run || project.pending) {
       return { ok: false, error: `A run is already active for ${projectId}` };
     }
 
-    const runCwd = cwd || camera.cwd;
+    const runCwd = cwd || project.cwd;
     if (!runCwd) {
       return { ok: false, error: 'cwd is required' };
     }
-    const continued = camera.hasRun;
+    const continued = project.hasRun;
 
     // Validamos y escribimos los adjuntos ANTES de encolar/lanzar el proceso,
     // así si algo falla no dejamos un proceso a medias (y al cancelar la cola se
@@ -317,7 +318,7 @@ export class ProcessManager extends EventEmitter {
     // (si hay cupo) o cuando el limitador libere un lugar (si quedó en cola).
     const context = {
       projectId,
-      camera,
+      project,
       runCwd,
       args,
       tempFiles,
@@ -343,7 +344,7 @@ export class ProcessManager extends EventEmitter {
       return startResult;
     }
 
-    camera.pending = { cancel, tempFiles };
+    project.pending = { cancel, tempFiles };
     this.emit('log', {
       projectId,
       stream: 'system',
@@ -365,10 +366,10 @@ export class ProcessManager extends EventEmitter {
    * eventos. Lo llama `runPrompt` directo (objetivo virtual) o el limitador
    * cuando hay cupo. Devuelve el mismo resultado que `runPrompt`.
    */
-  #startRun({ projectId, camera, runCwd, args, tempFiles, continued, resolvedAgent, limited }) {
+  #startRun({ projectId, project, runCwd, args, tempFiles, continued, resolvedAgent, limited }) {
     // Defensivo: si el proyecto ya no está (se desactivó mientras esperaba),
     // limpiamos los temporales y liberamos el cupo sin lanzar nada.
-    if (this.cameras.get(projectId) !== camera) {
+    if (this.projects.get(projectId) !== project) {
       this.#cleanupFiles(tempFiles);
       if (limited) {
         this.limiter.release();
@@ -377,7 +378,7 @@ export class ProcessManager extends EventEmitter {
     }
 
     // Si venía esperando en la cola, ya dejó de estar pendiente.
-    camera.pending = null;
+    project.pending = null;
 
     const run = {
       child: null,
@@ -396,15 +397,15 @@ export class ProcessManager extends EventEmitter {
     } catch (err) {
       this.#cleanupFiles(tempFiles);
       this.#releaseRun(run);
-      camera.status = STATUS.ERROR;
+      project.status = STATUS.ERROR;
       this.emit('state', { projectId, status: STATUS.ERROR });
       return { ok: false, error: `Failed to spawn: ${err.message}` };
     }
 
     run.child = child;
-    camera.run = run;
-    camera.status = STATUS.ACTIVE;
-    camera.cwd = runCwd;
+    project.run = run;
+    project.status = STATUS.ACTIVE;
+    project.cwd = runCwd;
 
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
@@ -420,7 +421,7 @@ export class ProcessManager extends EventEmitter {
         line: `[spawn error] ${err.message}`,
         ts: Date.now()
       });
-      const current = this.cameras.get(projectId);
+      const current = this.projects.get(projectId);
       if (current) {
         current.run = null;
         current.status = STATUS.ERROR;
@@ -434,7 +435,7 @@ export class ProcessManager extends EventEmitter {
     // Al terminar la ejecución, el proyecto sigue activado y vuelve a `active`.
     child.on('exit', (code, signal) => {
       this.#flushBuffers(projectId, run);
-      const current = this.cameras.get(projectId);
+      const current = this.projects.get(projectId);
       if (current) {
         current.run = null;
         current.hasRun = true;
@@ -514,21 +515,21 @@ export class ProcessManager extends EventEmitter {
    * guarda en el buffer hasta que llegue el resto.
    */
   #handleData(projectId, stream, chunk) {
-    const camera = this.cameras.get(projectId);
-    if (!camera || !camera.run) {
+    const project = this.projects.get(projectId);
+    if (!project || !project.run) {
       return;
     }
-    const run = camera.run;
+    const run = project.run;
     const combined = run.buffers[stream] + chunk;
     const lines = combined.split(/\r?\n/);
     run.buffers[stream] = lines.pop() ?? '';
     for (const line of lines) {
-      this.#emitLine(projectId, stream, line, camera);
+      this.#emitLine(projectId, stream, line, project);
     }
   }
 
   /** Emite una línea y detecta si pertenece a gentle-ai. */
-  #emitLine(projectId, stream, line, camera) {
+  #emitLine(projectId, stream, line, project) {
     // Prioridad: pensamiento (razonamiento/tool call) → gentle-ai → stream base.
     const isGentle = GENTLE_PATTERN.test(line);
     const classified = isThoughtLine(line) ? 'thought' : isGentle ? 'gentle' : stream;
@@ -538,8 +539,8 @@ export class ProcessManager extends EventEmitter {
       line,
       ts: Date.now()
     });
-    if (isGentle && camera.status !== STATUS.GENTLE_RUNNING) {
-      camera.status = STATUS.GENTLE_RUNNING;
+    if (isGentle && project.status !== STATUS.GENTLE_RUNNING) {
+      project.status = STATUS.GENTLE_RUNNING;
       this.emit('state', { projectId, status: STATUS.GENTLE_RUNNING });
     }
   }
@@ -549,9 +550,9 @@ export class ProcessManager extends EventEmitter {
     for (const stream of ['stdout', 'stderr']) {
       const remaining = run.buffers[stream];
       if (remaining) {
-        const camera = this.cameras.get(projectId);
-        if (camera) {
-          this.#emitLine(projectId, stream, remaining, camera);
+        const project = this.projects.get(projectId);
+        if (project) {
+          this.#emitLine(projectId, stream, remaining, project);
         }
         run.buffers[stream] = '';
       }
@@ -560,7 +561,7 @@ export class ProcessManager extends EventEmitter {
 
   /** Desactiva todos los proyectos (se usa al apagar el bridge). */
   stopAll() {
-    for (const projectId of [...this.cameras.keys()]) {
+    for (const projectId of [...this.projects.keys()]) {
       this.deactivate(projectId);
     }
     // Red de seguridad: vacía cualquier ticket que hubiera quedado en la cola.

@@ -6,10 +6,10 @@
  * envía los mensajes que piden acciones.
  *
  * Flujo de un prompt:
- *   CameraCard → App → useBridge.send('agent:prompt') → WebSocket → bridge
+ *   ProjectCard → App → useBridge.send('agent:prompt') → WebSocket → bridge
  *   bridge → 'log'/'project:state' → useBridge → módulo
  */
-import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { onBeforeUnmount, reactive, ref } from 'vue';
 
 // Puerto donde escucha el bridge en desarrollo. Debe coincidir con bridge/server.js.
 const WS_PORT = 8787;
@@ -107,7 +107,6 @@ export async function fetchCommands() {
  * centro de operaciones (proyectos, estados, logs, concurrencia).
  */
 export function useBridge() {
-  const host = resolveHost();
   const wsUrl = resolveWsUrl();
   const httpBase = resolveHttpBase();
 
@@ -133,11 +132,6 @@ export function useBridge() {
   // frontend levanta un proyecto por cada una. Reemplazamos el array en cada
   // recepción para que los watchers disparen.
   const gizmoTargets = ref([]);
-
-  // Logs y estado del objetivo virtual de la consola principal (`__main__`).
-  // Son atajos de conveniencia sobre los mapas ya existentes.
-  const mainLogs = computed(() => logs['__main__'] || []);
-  const mainStatus = computed(() => statuses['__main__'] || 'idle');
 
   // Variables internas de la conexión (no reactivas).
   let socket = null;
@@ -448,19 +442,6 @@ export function useBridge() {
   }
 
   /**
-   * Estado de configuración de los tokens de Gizmo (GET /api/gizmo/tokens).
-   * Devuelve `{ ok, environments: [{ name, configured }] }`; nunca los valores.
-   */
-  async function fetchGizmoTokenStatus() {
-    try {
-      const response = await fetch(`${httpBase}/api/gizmo/tokens`);
-      return await response.json();
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  }
-
-  /**
    * Lista las sesiones de opencode de un directorio (para "volver" a una
    * conversación anterior). No lanza: devuelve `{ ok, sessions }` o
    * `{ ok: false, error }`.
@@ -554,17 +535,6 @@ export function useBridge() {
     }
   }
 
-  /** Activa un proyecto (reserva un lugar de concurrencia). No lanza procesos. */
-  function start(project) {
-    if (!project) {
-      return false;
-    }
-    return send('process:start', {
-      projectId: project.id,
-      cwd: project.path
-    });
-  }
-
   /** Desactiva un proyecto y mata cualquier ejecución en curso. */
   function stop(project) {
     if (!project) {
@@ -621,17 +591,6 @@ export function useBridge() {
     if (targetId && gizmoModules[targetId]?.question) {
       gizmoModules[targetId] = { ...gizmoModules[targetId], question: null };
     }
-  }
-
-  /**
-   * Envía un prompt al proyecto. El bridge lanzará `opencode run` (modo no
-   * interactivo) en el cwd del proyecto y devolverá la salida por el WebSocket.
-   */
-  function promptAgent(project, message) {
-    if (!project) {
-      return false;
-    }
-    return sendPrompt({ projectId: project.id, cwd: project.path, message });
   }
 
   /** Cambia el límite de concurrencia (0 = sin límite). */
@@ -699,17 +658,6 @@ export function useBridge() {
     return send('gizmo:reset', { targetId });
   }
 
-  /**
-   * Retoma una sesión de opencode ANTERIOR por id (volver a una conversación).
-   * El próximo turno de ese objetivo la continúa con `--session <id>`.
-   */
-  function setGizmoSession({ targetId, cwd, name, sessionId } = {}) {
-    if (!targetId || !sessionId) {
-      return false;
-    }
-    return send('gizmo:session', { targetId, cwd, name, sessionId });
-  }
-
   /** Cierra la conexión y cancela reconexiones (al desmontar la app). */
   function disconnect() {
     disposed = true;
@@ -734,32 +682,23 @@ export function useBridge() {
   onBeforeUnmount(disconnect);
 
   return {
-    host,
-    wsUrl,
     projects,
     statuses,
     logs,
     connected,
     maxConcurrency,
     lastError,
-    mainLogs,
-    mainStatus,
     gizmoModules,
     subagents,
     gizmoTargets,
     scan,
     fetchGizmoTasks,
     saveGizmoToken,
-    fetchGizmoTokenStatus,
-    fetchCommands,
     fetchSessions,
-    fetchSessionMessages,
     fetchModels,
     loadGizmoSession,
     deleteSession,
-    start,
     stop,
-    promptAgent,
     sendPrompt,
     sendGizmoChat,
     setConcurrency,
@@ -770,10 +709,7 @@ export function useBridge() {
     answerGizmo,
     stopGizmo,
     setModuleModel,
-    resetGizmoChat,
-    setGizmoSession,
-    MAX_LOG_LINES: maxLogLines,
-    disconnect
+    resetGizmoChat
   };
 }
 

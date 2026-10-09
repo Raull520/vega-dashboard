@@ -2,8 +2,8 @@
 /**
  * MainConsole.vue
  * ---------------------------------------------------------------------------
- * Responsabilidad: ser el CONTENIDO del panel flotante de chat (lo monta
- * `GizmoAssistant` en su slot). Muestra la conversación/terminal del objetivo
+ * Responsabilidad: ser el CONTENIDO del panel flotante de chat (lo monta el
+ * menú radial en su slot). Muestra la conversación/terminal del objetivo
  * elegido y permite escribir o pegar una instrucción (con imágenes adjuntas):
  *  - "Orquestador (gentle-ai)" (valor `__main__`): chatea en este panel.
  *  - "Principal (orquestador + Gizmo)" (valor `__gizmo__`): chatea en este panel
@@ -493,8 +493,24 @@ function handleKeydown(event) {
 
 /** Refresca la paleta de comandos con el texto actual y ajusta el alto. */
 function handleComposerInput(event) {
-  autoGrow();
+  scheduleAutoGrow();
   updatePalette(event.target.value);
+}
+
+// Frame pendiente del auto-crecimiento. Coalescemos varias pulsaciones en un solo
+// ajuste por frame: así no forzamos una lectura/escritura de layout por tecla,
+// que en CPUs lentas se nota. `null` = no hay frame programado.
+let growFrame = null;
+
+/** Programa el ajuste de alto del textarea para el próximo frame (una sola vez). */
+function scheduleAutoGrow() {
+  if (growFrame !== null) {
+    return;
+  }
+  growFrame = requestAnimationFrame(() => {
+    growFrame = null;
+    autoGrow();
+  });
 }
 
 /**
@@ -509,6 +525,14 @@ function autoGrow() {
   element.style.height = 'auto';
   element.style.height = `${Math.min(element.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
 }
+
+// Cancelamos el frame pendiente al desmontar para no tocar un textarea ya ido.
+onBeforeUnmount(() => {
+  if (growFrame !== null) {
+    cancelAnimationFrame(growFrame);
+    growFrame = null;
+  }
+});
 
 /** Envía la instrucción compuesta al objetivo actual. */
 function submit() {

@@ -696,28 +696,6 @@ export class GizmoManager extends EventEmitter {
     }
   }
 
-  /**
-   * Devuelve el estado actual de un módulo (o `null` si no está registrado).
-   * @param {string} projectId
-   */
-  getStatus(projectId) {
-    const worker = this.workers.get(projectId);
-    if (!worker) {
-      return null;
-    }
-    return {
-      projectId,
-      state: worker.status,
-      sessionId: worker.sessionId || undefined,
-      question: worker.question || undefined,
-      summary: worker.summary || undefined,
-      error: worker.error || undefined,
-      model: worker.model || undefined,
-      variant: worker.variant || undefined,
-      usage: this.#usageOf(worker)
-    };
-  }
-
   /** Modelo/variante por defecto (el configurado en gentle-ai para el agente). */
   getDefaultModel() {
     return getGizmoModel();

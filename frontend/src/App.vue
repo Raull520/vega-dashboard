@@ -9,7 +9,7 @@
  * El shell es una columna de altura completa (h-screen) cuya vista principal
  * es sólo la grilla de proyectos. Un menú radial flotante (botón + satélites)
  * abre, de a un panel por vez, los módulos, el chat principal, el monitoreo de
- * consumo y las normativas.
+ * consumo y la configuración visual.
  *
  * La grilla central muestra TODOS los módulos cargados a la vez, cada uno con
  * su consola y su barra de comando. No hay vista previa con iframe ni
@@ -19,15 +19,15 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useBridge } from './composables/useBridge.js';
 import { normalizeModuleKey } from './utils/moduleKey.js';
 import ModulePicker from './components/ModulePicker.vue';
-import CameraGrid from './components/CameraGrid.vue';
+import ProjectGrid from './components/ProjectGrid.vue';
 import MainConsole from './components/MainConsole.vue';
 import RadialMenu from './components/RadialMenu.vue';
 import ModulesPanel from './components/ModulesPanel.vue';
 import TaskManagerPanel from './components/TaskManagerPanel.vue';
 import SubagentsPanel from './components/SubagentsPanel.vue';
 import ConsumptionPanel from './components/ConsumptionPanel.vue';
-import PanelPlaceholder from './components/PanelPlaceholder.vue';
 import VisualSettingsPanel from './components/VisualSettingsPanel.vue';
+import ThemeModeToggle from './components/ThemeModeToggle.vue';
 
 // Claves de localStorage PROPIAS de Vega para la lista de módulos cargados, el
 // módulo resaltado y la ruta base.
@@ -390,6 +390,16 @@ const loadedModuleKeys = computed(() =>
   ])
 );
 
+// Índice id -> nombre de los módulos cargados. Evita un `find` lineal (O(N)) por
+// cada worker o subagente al armar los paneles, que en máquinas lentas se nota.
+const moduleNameById = computed(() => {
+  const map = new Map();
+  for (const module of loadedModules.value) {
+    map.set(module.id, module.name);
+  }
+  return map;
+});
+
 // ¿Gizmo (chat) está ocupado con un turno? Se usa para bloquear el botón de
 // trabajo del panel Módulos mientras hay una respuesta en curso.
 const gizmoChatBusy = computed(() => {
@@ -409,10 +419,9 @@ const gizmoWorkItems = computed(() =>
   Object.values(gizmoModules)
     .filter((entry) => entry.projectId && !VIRTUAL_TARGETS.includes(entry.projectId))
     .map((entry) => {
-      const module = loadedModules.value.find((m) => m.id === entry.projectId);
       return {
         projectId: entry.projectId,
-        name: module?.name || entry.name || entry.projectId,
+        name: moduleNameById.value.get(entry.projectId) || entry.name || entry.projectId,
         state: entry.state,
         question: entry.question,
         summary: entry.summary,
@@ -429,8 +438,7 @@ function subagentTargetName(targetId) {
   if (targetId === '__main__') {
     return 'Orquestador';
   }
-  const module = loadedModules.value.find((m) => m.id === targetId);
-  return module?.name || targetId;
+  return moduleNameById.value.get(targetId) || targetId;
 }
 
 // Subagentes (delegaciones `task`) aplanados para el panel: una fila por
@@ -476,7 +484,7 @@ watch(gizmoTargets, (targets) => {
   <div class="flex h-screen flex-col overflow-hidden bg-transparent text-night">
     <!-- Vista principal: sólo la grilla de proyectos a pantalla completa. -->
     <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <CameraGrid
+      <ProjectGrid
         :modules="loadedModules"
         :statuses="statuses"
         :logs="logs"
@@ -520,6 +528,11 @@ watch(gizmoTargets, (targets) => {
       @select-panel="handleSelectPanel"
       @close-panel="handleClosePanel"
     >
+      <!-- Acciones de la cabecera: el toggle claro/oscuro sólo en Configuración visual. -->
+      <template #header-actions>
+        <ThemeModeToggle v-if="activePanel === 'visual'" />
+      </template>
+
       <!-- Módulos: dos apartados. "Módulos sin tareas" escanea el html y abre
            proyectos de los elegidos; "Módulos con tareas" arranca workers vía
            `gizmo:work`. -->
@@ -583,12 +596,6 @@ watch(gizmoTargets, (targets) => {
         v-else-if="activePanel === 'consumption'"
         :gizmo-modules="gizmoModules"
         :modules="loadedModules"
-      />
-
-      <PanelPlaceholder
-        v-else-if="activePanel === 'norms'"
-        title="Normativas"
-        icon="fa-scroll"
       />
 
       <!-- Configuración visual: elección de paleta (actual clara / inversa oscura). -->

@@ -7,7 +7,7 @@
  * arrastrar despliega una fila horizontal de satélites hacia el
  * interior de la pantalla, y mantiene activo un solo panel a la vez.
  *
- * Reutiliza la matemática de arrastre/pegado que tenía GizmoAssistant.vue
+ * Reutiliza la matemática de arrastre/pegado del anterior botón flotante
  * (misma clave de localStorage, mismo umbral, mismo clamp), por lo que la
  * posición del botón se conserva al recargar.
  *
@@ -24,7 +24,7 @@ const props = defineProps({
     default: false
   },
   // Id del panel activo ('modules' | 'tasks' | 'chat' | 'consumption' |
-  // 'subagents' | 'norms' | 'visual' | null).
+  // 'subagents' | 'visual' | null).
   activePanel: {
     type: String,
     default: null
@@ -64,15 +64,14 @@ const SAT_MARGIN = 8;
 const PANEL_GAP = 12;
 
 // Definición de los satélites: id, etiqueta en español e icono. El ORDEN del
-// array es el orden de los botones en la fila; "Normativas" va siempre último.
+// array es el orden de los botones en la fila.
 const PANELS = [
   { id: 'modules', label: 'Módulos', icon: 'fa-cubes' },
   { id: 'chat', label: 'Chat Principal', icon: 'fa-comments' },
   { id: 'subagents', label: 'Subagentes', icon: 'fa-robot' },
   { id: 'tasks', label: 'Gestor de tareas', icon: 'fa-list-check' },
   { id: 'consumption', label: 'Monitoreo de Consumo', icon: 'fa-gauge-high' },
-  { id: 'visual', label: 'Configuración visual', icon: 'fa-palette' },
-  { id: 'norms', label: 'Normativas', icon: 'fa-scroll' }
+  { id: 'visual', label: 'Configuración visual', icon: 'fa-palette' }
 ];
 
 // Cadencia del sondeo de tareas: 5 minutos por defecto, ajustable con
@@ -311,6 +310,7 @@ function buildTaskIndex(environments) {
           continue;
         }
         index.set(`${environment.name}|${task.id}`, {
+          id: task.id,
           status: task.status || '',
           env: environment.name,
           module: module.name
@@ -329,9 +329,9 @@ function diffTasks(previous, next) {
     const returned =
       info.status === 'FAILED_TESTING' && (!before || before.status !== 'FAILED_TESTING');
     if (returned) {
-      messages.push(`Tarea devuelta en ${info.env}: ${info.module}`);
+      messages.push(`Devolución de tarea #${info.id} de ${info.module} en ${info.env}.`);
     } else if (!before) {
-      messages.push(`Tarea nueva en ${info.env}: ${info.module}`);
+      messages.push(`Nueva tarea #${info.id} de ${info.module} en ${info.env}.`);
     }
   }
   // Sin repetir el mismo texto (varias tareas nuevas del mismo módulo).
@@ -396,7 +396,7 @@ async function refreshTasks() {
 // (y al revés); el aviso más nuevo queda siempre pegado al botón.
 const toastAnchor = computed(() => {
   const vp = viewport.value;
-  const width = 240;
+  const width = 288;
   const onRight = pos.value.x + BUTTON_SIZE / 2 > vp.w / 2;
   const onBottom = pos.value.y + BUTTON_SIZE / 2 > vp.h / 2;
   const style = {
@@ -464,6 +464,8 @@ onBeforeUnmount(() => {
     <header class="flex shrink-0 items-center gap-2 border-b border-sky/50 px-3 py-2">
       <i class="fa-solid text-sm text-steel" :class="active.icon" aria-hidden="true"></i>
       <span class="flex-1 text-sm font-semibold text-night">{{ active.label }}</span>
+      <!-- Acciones opcionales de la cabecera (p. ej. el toggle claro/oscuro). -->
+      <slot name="header-actions" />
       <button
         type="button"
         class="rounded-md p-1 text-steel transition hover:bg-ice hover:text-navy"

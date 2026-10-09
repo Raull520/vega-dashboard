@@ -74,20 +74,18 @@ La salida queda en `frontend/dist/`.
 
 ## Uso
 
-1. Escribí una ruta base absoluta (por defecto `C:\projects`) en el campo
-   **Ruta base** y hacé clic en **Escanear / Cargar**.
+1. Abrí el panel **Módulos** desde el menú radial de Gizmo. La ruta base es
+   siempre `C:\projects` (no hay campo para cambiarla desde la UI).
 2. Se abre el **selector de módulos** con los proyectos detectados. Buscá por
    nombre, marcá los que quieras cargar y hacé clic en **Cargar N módulos**.
 3. Cada módulo cargado aparece como un **proyecto** en la **grilla central**, con
    su nombre, su **consumo de tokens/costo** (solo números), su
    **conversación en vivo** (formato chat, igual que el chat de Gizmo) y su barra
-   de comando **con adjuntos**. La
-   **barra lateral izquierda** lista todos los módulos: al hacer clic en uno, la
-   grilla lo trae a la vista. La barra se puede **colapsar** a un riel angosto
-   con su botón de chevron y **expandir** otra vez. Cada tarjeta tiene un botón
+   de comando **con adjuntos**. Cada tarjeta tiene un botón
    para **abrir el proyecto en una pestaña** (`http://localhost/<carpeta>/`), su
    botón **Trabajar solo este módulo** (a pantalla completa mientras el resto
-   sigue en segundo plano; **Volver a la grilla** para restaurar) y el de limpiar.
+   sigue en segundo plano; **Volver a la grilla** para restaurar), un botón para
+   **abortar** el turno en curso y el de **limpiar**.
 4. Para hablarle a un módulo, escribí en la **barra de comando** de su tarjeta
    (podés adjuntar imágenes) y presioná **Enviar**: le habla a la **sesión de
    Gizmo de ESE módulo** y ves la respuesta como chat. No hace falta activar
@@ -127,21 +125,24 @@ Cada proyecto informa su `kind` (por ejemplo `node`, `rust`, `python`, `go`,
 
 ## Diseño visual
 
-La interfaz usa un **tema claro** con una paleta propia definida como tokens de
-Tailwind v4 en `frontend/src/style.css`: `night` (`#021024`), `navy` (`#052659`),
-`mid` (`#2B4B85`), `steel` (`#5483B3`), `sky` (`#7DA0CA`), `ice` (`#C1E8FF`) y
-`mist` (`#EAF6FF`). El fondo de la app es `ice` con un degradado suave hacia
-blanco; los módulos, paneles y el header son **blancos** con texto `night`.
-Los iconos son de **Font Awesome Free** (`fa-solid`). El rojo se reserva como
-excepción semántica para el estado **Error**. La única zona que permanece oscura
-son las **consolas** (`night` con texto `ice`), para leer mejor los logs
-monoespaciados. El layout es de altura completa: header compacto arriba, barra
-lateral de módulos a la izquierda (colapsable a un riel angosto), la **grilla de
-proyectos** al centro (una tarjeta por módulo cargado, cada una con su consola
-oscura y su barra de comando) y la consola principal plegable anclada al pie. La
-grilla muestra siempre **2 módulos por fila** (2 columnas) sin importar el
-tamaño de la pantalla, y los extra bajan con scroll; la consola de
-cada tarjeta llena su alto. Cada tarjeta se puede poner en **modo foco** para
+La interfaz usa **Tailwind CSS v4** con tokens de tema en
+`frontend/src/style.css`. El tema combina una **paleta** (`blue` o `teal`) y un
+**modo** (`light` u `oscuro`), se aplica como `data-theme` en `<html>` y se
+cambia en vivo desde el panel **Configuración visual**. Los tokens base de
+`blue` son `night` (`#021024`), `navy` (`#052659`), `mid` (`#2B4B85`), `steel`
+(`#5483B3`), `sky` (`#7DA0CA`), `ice` (`#C1E8FF`) y `mist` (`#EAF6FF`); la paleta
+`teal` redefine el mismo juego. Los iconos son de **Font Awesome Free**
+(`fa-solid`). El rojo se reserva como excepción semántica para el estado
+**Error**. La única zona que permanece siempre oscura son las **consolas**
+(`ConsoleDrawer.vue`), para leer mejor los logs monoespaciados.
+
+El layout es de altura completa: la **grilla de proyectos** ocupa todo el centro
+(una tarjeta por módulo cargado, cada una con su conversación/consola y su barra
+de comando) y un **menú radial flotante** con el avatar de Gizmo abre, de a un
+panel por vez, los módulos, el chat principal, los subagentes, el gestor de
+tareas, el consumo y la configuración visual. La grilla muestra siempre **2
+módulos por fila** (2 columnas) sin importar el tamaño de la pantalla, y los
+extra bajan con scroll. Cada tarjeta se puede poner en **modo foco** para
 trabajar solo en ese módulo a pantalla completa, mientras los demás siguen en
 segundo plano.
 
@@ -152,7 +153,7 @@ segundo plano.
 │  Frontend (Vue 3 + Vite)   │
 │  http://localhost:5173     │
 │                            │
-│  CameraCard.vue           │
+│  ProjectCard.vue           │
 │        │ send('agent:prompt', { projectId, cwd, message })
 │        ▼                   │
 │  useBridge.js ── WebSocket ─┼─────────────┐
@@ -237,11 +238,9 @@ Streams posibles: `stdout`, `stderr`, `gentle`, `gizmo`. Estados de Gizmo:
 
 | type              | payload                            | Qué hace                                  |
 | ----------------- | ---------------------------------- | ----------------------------------------- |
-| `process:start`   | `{ projectId, cwd }`               | Activa un módulo (reserva un lugar)       |
 | `process:stop`    | `{ projectId }`                    | Desactiva y mata cualquier ejecución      |
 | `agent:prompt`    | `{ projectId, cwd, message, agent?, attachments? }` | Lanza `opencode run` (objetivo + adjuntos) |
 | `set:concurrency` | `{ max }`                          | Cambia el límite de concurrencia (0 = ∞)  |
-| `scan:request`    | `{ basePath }`                     | Pide un escaneo por WebSocket             |
 | `gizmo:work`      | `{ targets: [{ projectId, cwd, name }] }` | Pone a trabajar a Gizmo en varios módulos (legado) |
 | `gizmo:chat`      | `{ targetId, cwd, name, message, start? }` | Envía un mensaje de chat a Gizmo (continúa la sesión) |
 | `gizmo:answer`    | `{ projectId, answer }`            | Responde una pregunta y continúa la sesión |
@@ -317,7 +316,7 @@ vega-dashboard/
 │     ├─ main.js
 │     ├─ style.css
 │     ├─ composables/useBridge.js
-│     └─ components/         # ControlBar, ModuleSidebar, ModulePicker, CameraGrid, CameraCard, MainConsole, ConsoleDrawer, CommandInput, StatusBadge, GizmoAssistant, ChatConversation
+│     └─ components/         # ProjectGrid, ProjectCard, ModulePicker, MainConsole, ConsoleDrawer, CommandInput, CommandPalette, ChatConversation, ThoughtBlock, ModelPicker, ModulesPanel, UntaskedModulesPicker, TaskManagerPanel, SubagentsPanel, ConsumptionPanel, VisualSettingsPanel, RadialMenu
 ├─ package.json
 ├─ AGENTS.md
 └─ README.md

@@ -1,9 +1,9 @@
 <script setup>
 /**
- * CameraGrid.vue
+ * ProjectGrid.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: grilla central de proyectos. Muestra TODOS los módulos
- * cargados a la vez, cada uno en su propia tarjeta (`CameraCard`) con consola
+ * cargados a la vez, cada uno en su propia tarjeta (`ProjectCard`) con consola
  * y barra de comando.
  *
  * Cuando la barra lateral marca un módulo, la grilla lo trae a la vista con un
@@ -12,7 +12,7 @@
  * vacío que invita a usar el botón "Agregar".
  */
 import { computed, watch } from 'vue';
-import CameraCard from './CameraCard.vue';
+import ProjectCard from './ProjectCard.vue';
 
 const props = defineProps({
   modules: {
@@ -105,7 +105,7 @@ watch(
     if (!id) {
       return;
     }
-    document.getElementById('camera-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    document.getElementById('project-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 );
 </script>
@@ -114,7 +114,7 @@ watch(
   <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
     <!-- Modo foco: se muestra SOLO el módulo en foco, a pantalla completa. -->
     <div v-if="focusedModule" class="flex min-h-0 flex-1 flex-col p-4">
-      <CameraCard
+      <ProjectCard
         :module="focusedModule"
         focused
         :accent="focusedIndex % 3"
@@ -159,11 +159,11 @@ watch(
     >
       <div
         v-for="(module, index) in modules"
-        :id="'camera-' + module.id"
+        :id="'project-' + module.id"
         :key="module.id"
         class="h-full min-h-0 overflow-hidden"
       >
-        <CameraCard
+        <ProjectCard
           :module="module"
           :focused="false"
           :accent="index % 3"

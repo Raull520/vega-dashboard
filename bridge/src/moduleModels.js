@@ -86,9 +86,4 @@ export function setModelChoice(targetId, { model, variant } = {}) {
   return { ok: true, choice: { model: cleanModel, variant: cleanVariant } };
 }
 
-/** Devuelve una copia de todas las elecciones guardadas. */
-export function allModelChoices() {
-  return { ...load() };
-}
-
-export default { getModelChoice, setModelChoice, allModelChoices };
+export default { getModelChoice, setModelChoice };
