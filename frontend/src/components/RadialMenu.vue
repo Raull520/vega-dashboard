@@ -24,7 +24,7 @@ const props = defineProps({
     default: false
   },
   // Id del panel activo ('modules' | 'tasks' | 'chat' | 'consumption' |
-  // 'subagents' | 'services' | 'visual' | null).
+  // 'subagents' | 'services' | 'visual' | 'clipboard' | null).
   activePanel: {
     type: String,
     default: null
@@ -34,14 +34,6 @@ const props = defineProps({
   fetchTasks: {
     type: Function,
     default: null
-  },
-  // ¿El panel activo se dibuja FUERA de este componente (overlay grande propio)?
-  // En ese caso el menú NO muestra su caja flotante chica: el panel ya se
-  // renderiza como overlay de nivel superior en App.vue. Los satélites siguen
-  // visibles y el botón sigue funcionando.
-  overlayPanel: {
-    type: Boolean,
-    default: false
   }
 });
 
@@ -76,11 +68,16 @@ const PANEL_GAP = 12;
 const PANELS = [
   { id: 'modules', label: 'Módulos', icon: 'fa-cubes' },
   { id: 'chat', label: 'Chat Principal', icon: 'fa-comments' },
-  { id: 'subagents', label: 'Subagentes', icon: 'fa-robot' },
-  { id: 'tasks', label: 'Gestor de tareas', icon: 'fa-list-check' },
   { id: 'consumption', label: 'Monitoreo de Consumo', icon: 'fa-gauge-high' },
   { id: 'services', label: 'Servicios', icon: 'fa-satellite-dish' },
+  // Bloc de notas con varias notas: pegar/escribir, copiar y borrar. El contenido
+  // se guarda en localStorage (ver `ClipboardPanel.vue`).
+  { id: 'clipboard', label: 'Portapapeles', icon: 'fa-clipboard' },
+  { id: 'tasks', label: 'Gestor de tareas', icon: 'fa-list-check' },
+  { id: 'subagents', label: 'Subagentes', icon: 'fa-robot' },
   { id: 'visual', label: 'Configuración visual', icon: 'fa-palette' }
+  // OJO: Estructura de proyectos y Peticiones Anti-Protocolos viven en **Altair**
+  // y Edición de vistas en **Deneb**; por eso ya NO están acá.
 ];
 
 // Cadencia del sondeo de tareas: 5 minutos por defecto, ajustable con
@@ -460,11 +457,11 @@ onBeforeUnmount(() => {
        para que sus z-index compitan en el mismo nivel que los popovers
        (p. ej. el selector de IA) y queden SIEMPRE por encima. -->
   <Teleport to="body">
-  <!-- Panel flotante del satélite activo (sólo cuando el menú está abierto, hay
-       un panel elegido y ese panel NO se dibuja como overlay externo). Crece
-       hacia adentro de la ventana para no tapar el botón ni el abanico. -->
+  <!-- Panel flotante del satélite activo (sólo cuando el menú está abierto y hay
+       un panel elegido). Crece hacia adentro de la ventana para no tapar el
+       botón ni el abanico. -->
   <section
-    v-if="open && active && !overlayPanel"
+    v-if="open && active"
     class="fixed z-40 flex flex-col overflow-hidden rounded-xl border border-sky/60 bg-white shadow-2xl"
     :style="panelStyle"
     role="dialog"

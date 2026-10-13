@@ -68,7 +68,8 @@ vega-dashboard/
 │  ├─ index.html                # HTML raíz donde se monta Vue
 │  ├─ vite.config.js            # Configuración de Vite (Vue + Tailwind)
 │  ├─ scripts/
-│  │  └─ generate-palettes.mjs  # Genera los temas de color (palettes.js + style.css)
+│  │  ├─ generate-palettes.mjs   # Genera los temas de color (palettes.js + style.css)
+│  │  └─ clipboard-notes.test.js # Test (node) de la lógica del bloc de notas
 │  ├─ public/
 │  │  ├─ gizmo.png              # Avatar de Gizmo (modo claro)
 │  │  └─ gizmo-invertido.png    # Avatar de Gizmo en modo OSCURO
@@ -84,7 +85,8 @@ vega-dashboard/
 │     │  ├─ messageFormat.js    # Parseo/formateo de mensajes de la conversación
 │     │  ├─ moduleKey.js        # Clave normalizada de módulo (dedup)
 │     │  ├─ taskLabels.js       # Traduce estados/etiquetas de tareas al español
-│     │  └─ palettes.js         # Metadata de las 50 paletas (id, nombre, muestra)
+│     │  ├─ palettes.js         # Metadata de las 50 paletas (id, nombre, muestra)
+│     │  └─ clipboardNotes.js   # Lógica pura del bloc de notas del Portapapeles
 │     └─ components/            # Piezas visuales reutilizables
 │        ├─ ProjectGrid.vue     # Grilla central: todos los módulos cargados a la vez
 │        ├─ ProjectCard.vue     # Un proyecto: cabecera + estado + conversación + comando
@@ -101,8 +103,9 @@ vega-dashboard/
 │        ├─ TaskManagerPanel.vue # Gestor de tareas: workers de Gizmo en curso
 │        ├─ SubagentsPanel.vue  # Subagentes (delegaciones `task`) en vivo
 │        ├─ ConsumptionPanel.vue # Monitoreo de consumo (modelo, tokens, costo)
-│        ├─ ServicesPanel.vue   # Panel Servicios: explorador y probador de APIs OpenAPI (overlay grande)
+│        ├─ ServicesPanel.vue   # Panel Servicios: explorador y probador de APIs OpenAPI (caja flotante)
 │        ├─ VisualSettingsPanel.vue # Configuración visual (paleta + buscador por nombre; el modo va en la cabecera)
+│        ├─ ClipboardPanel.vue  # Panel Portapapeles: bloc de notas con varias notas (persisten en localStorage)
 │        ├─ ThemeModeToggle.vue # Toggle claro/oscuro compacto (cabecera del panel)
 │        ├─ ModulePicker.vue    # Modal para elegir qué proyectos cargar como módulos
 │        ├─ ModelPicker.vue     # Selector de IA (modelo + variante) por objetivo
@@ -362,20 +365,20 @@ El orden de los satélites lo fija el array `PANELS` de `RadialMenu.vue`:
 | ---------------- | -- | ---------- | ----------- |
 | Módulos (`fa-cubes`) | `modules` | `ModulesPanel.vue` | Tareas pendientes por entorno (tabla) + *Trabajar (N)*; apartado *Módulos sin tareas* (escaneo); selector de **concurrencia**; reemplazo de token |
 | Chat Principal (`fa-comments`) | `chat` | `MainConsole.vue` | Consola/chat del objetivo elegido (`__gizmo__` por defecto, `__main__` o un módulo) |
-| Subagentes (`fa-robot`) | `subagents` | `SubagentsPanel.vue` | Delegaciones `task` en vivo (estado, duración y respuesta) |
-| Gestor de tareas (`fa-list-check`) | `tasks` | `TaskManagerPanel.vue` | Workers de Gizmo en curso (una fila por módulo, con la pregunta y su caja de respuesta) |
 | Monitoreo de Consumo (`fa-gauge-high`) | `consumption` | `ConsumptionPanel.vue` | Modelo, variante, tokens y costo por proyecto activo |
 | Servicios (`fa-satellite-dish`) | `services` | `ServicesPanel.vue` | Explorador y probador de APIs Swagger/OpenAPI: lista de rutas, buscador + acordeón por tag, formulario adaptativo desde el spec, **Probar** y visor de respuesta + historial |
+| Portapapeles (`fa-clipboard`) | `clipboard` | `ClipboardPanel.vue` | Bloc de notas con varias notas: escribir o pegar (y copiar/borrar cada una); se guardan en `localStorage` |
+| Gestor de tareas (`fa-list-check`) | `tasks` | `TaskManagerPanel.vue` | Workers de Gizmo en curso (una fila por módulo, con la pregunta y su caja de respuesta) |
+| Subagentes (`fa-robot`) | `subagents` | `SubagentsPanel.vue` | Delegaciones `task` en vivo (estado, duración y respuesta) |
 | Configuración visual (`fa-palette`) | `visual` | `VisualSettingsPanel.vue` | Elección de paleta (con buscador por nombre) y modo |
 
 El panel arranca **abierto en Módulos** (`activePanel = 'modules'`); cerrar el
 menú colapsa el panel activo. Cerrar/abrir **no reinicia la sesión** (el estado
 vive en `useBridge.js` y la sesión en el bridge, no en el DOM).
 
-El satélite **Servicios** es la excepción al panel flotante chico: al elegirlo,
-`App.vue` monta `ServicesPanel.vue` como **overlay grande** de nivel superior
-(hermano del menú radial, con `overlay-panel` activo) y el menú **no** dibuja su
-caja chica. El botón de Gizmo y los satélites siguen visibles y funcionando.
+El menú dibuja su **caja flotante** para todos los paneles, Servicios incluido (ya
+no hay paneles que se dibujen como overlay propio); el botón de Gizmo y los
+satélites siguen visibles y funcionando.
 
 **Grilla y modo foco**: la grilla muestra **2 módulos por fila** (2 columnas)
 sin importar la pantalla; los extra bajan con scroll vertical manteniendo el
@@ -417,8 +420,46 @@ borra la conversación (y las imágenes mostradas) sin tocar lo no enviado.
 **Persistencia (localStorage propio de Vega)**: `vega:modules` (módulos
 cargados), `vega:selectedModule` (id resaltado), `vega:basePath` (ruta base),
 `vega:theme` (paleta/modo), `vega:gizmoPos` (posición del botón de Gizmo),
-`vega:taskPollMs` (cadencia del sondeo de tareas) y `vega:maxLogLines` (historial
-de logs). `App.vue` restaura módulos y resaltado al recargar.
+`vega:taskPollMs` (cadencia del sondeo de tareas), `vega:maxLogLines` (historial
+de logs) y `vega:clipboardNotes` (notas del panel Portapapeles). `App.vue`
+restaura módulos y resaltado al recargar.
+
+### Panel Portapapeles (bloc de notas)
+
+El satélite **Portapapeles** (`fa-clipboard`) es un **bloc de notas con varias
+notas** para guardar lo que vas copiando (respuestas JSON de *Servicios*,
+comandos sueltos, textos largos) sin perder lo anterior.
+
+- **Crear una nota, por dos caminos.** Escribir/pegar en el compositor de arriba y
+  presionar **Agregar** (o `Ctrl`+`Enter`); o **pegar en cualquier parte del
+  panel**, que convierte el texto pegado en una nota al instante. El texto se
+  guarda **tal cual** (se conserva la indentación de un JSON pegado).
+- **Cada nota lleva su NÚMERO**: `#1`, `#2`, `#3`, … asignado al crearla y
+  **guardado con la nota**. Es un identificador **estable**, no una posición: si
+  tenés `#1`, `#2` y `#3` y borrás la `#2`, las otras conservan su número y la
+  próxima nota es la `#4` (la cuenta sigue desde el mayor que quedó), así nunca
+  pisa un nombre vivo. Si borrás **todas** las notas, la numeración arranca de
+  nuevo en `#1`. Las notas guardadas antes de que existiera el número se numeran
+  solas al leerlas (`sanitizeNotes`), respetando el orden de creación.
+- **Cada nota** se puede **copiar** de vuelta al portapapeles del sistema (con
+  confirmación *Copiado*) y **borrar** (icono papelera: el rojo se reserva para
+  esa acción destructiva). Las notas van de **más reciente a más vieja**, con un
+  `hace X` relativo, y se dibujan en columnas si el panel tiene ancho.
+- **Notas largas**: se muestra un recorte de 2000 caracteres con **Ver todo / Ver
+  menos**. Es una guarda de rendimiento: en este panel se puede pegar un JSON de
+  varios MB y un `<pre>` completo congelaría el render.
+- **Persistencia**: todo vive en `localStorage` bajo `vega:clipboardNotes` a
+  través de `frontend/src/utils/clipboardNotes.js` (módulo **puro**, sin Vue ni
+  DOM), con la forma `{ id, number, text, createdAt }`, así el contenido
+  **sobrevive a cerrar el panel, recargar la página y cerrar la app**. Se guarda
+  sola en cada cambio; no hay botón de guardar. Tope de **200 notas** (al llegar
+  se descarta la más vieja) para no inflar el localStorage.
+- **Nunca rompe por el storage**: si el `localStorage` está lleno (cuota) o
+  bloqueado, el panel muestra un aviso rojo en vez de perder el cambio en
+  silencio (`persistNotes` devuelve `{ ok: false, error }` en vez de lanzar).
+- **Tests**: `npm run test:clipboard-notes` (o `node
+  frontend/scripts/clipboard-notes.test.js`) cubre saneo de lo leído, tope de
+  notas, alta/baja, storage roto y cuota llena.
 
 ### Contrato REST
 
@@ -487,8 +528,10 @@ el token.
 ### Panel de Servicios (explorador Swagger/OpenAPI)
 
 El satélite **Servicios** (`fa-satellite-dish`) del menú radial abre
-`ServicesPanel.vue` como **overlay grande** (no el panel flotante chico) para
-**consultar y probar** las APIs OpenAPI/Swagger internas. El bridge las expone
+`ServicesPanel.vue` como una **caja flotante igual que el resto de los paneles**
+(el marco lo aporta `RadialMenu`; el panel sólo tiene una toolbar propia con la
+API activa y *Actualizar*) para **consultar y probar** las APIs OpenAPI/Swagger
+internas. El bridge las expone
 por las rutas `/api/services*` (ver el *Contrato REST*), que son REST puro: **no**
 pasan por `runLimiter` ni lanzan ningún proceso de `opencode`.
 
@@ -526,6 +569,24 @@ pasan por `runLimiter` ni lanzan ningún proceso de `opencode`.
   mostrando método, URL y cuerpo antes de disparar. La respuesta se ve con
   status/tiempo, cabeceras plegables y JSON formateado (con botón **Copiar**), y
   cada prueba queda en el **historial** (método, ruta, cuándo y qué devolvió).
+- **Estado que sobrevive al cierre del panel.** `App.vue` monta el panel con
+  `v-if` (dentro del slot del menú radial), así que cerrarlo **desmonta** el
+  componente. Por eso el estado del
+  panel (la API elegida, el spec cargado, el endpoint, los **valores del
+  formulario**, la respuesta y el historial) vive a **nivel de MÓDULO** en un
+  singleton dentro de `ServicesPanel.vue` (mismo patrón que `useDrafts.js`), y no
+  en `ref`s locales. Al reabrir el panel te encontrás el último servicio elegido
+  **listo para probar** otra vez. La única excepción es la **confirmación
+  pendiente** de un método que modifica: es un modal de una sola interacción y se
+  descarta al remontar (el formulario queda intacto, alcanza con volver a
+  *Probar*).
+- **Listo para probar de una.** Al elegir un endpoint, `selectEndpoint` siembra el
+  formulario con valores de ejemplo (`seedModel(..., withSamples = true)` →
+  `sampleValue`: enum → primer valor, número → `0`, boolean → `false`, `uuid` →
+  UUID en cero, fecha → hoy, `string` → `"string"`, y una fila en cada array). Por
+  eso se puede disparar *Probar* sin completar nada a mano. No hay auto-selección:
+  el endpoint lo elegís vos (un spec de 2400 endpoints no tiene "el primero"
+  obvio).
 
 El panel arma la URL final con el `apiBase` del spec + el path (sustituyendo los
 `{param}` de ruta) + la query, y colorea el badge por método (rojo solo en
@@ -1123,8 +1184,8 @@ Checklist obligatorio para cualquier cambio futuro:
 7. **No agregues dependencias pesadas** ni familias de iconos/fuentes enteras.
 8. **Nada de `<iframe>`** ni nada que requiera sesiones compartidas.
 9. **Antes de cerrar**: `npm run build:frontend`, `npm run check:agent-prompt`,
-   `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`, y una
-   prueba manual en modo liviano.
+   `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`,
+   `npm run test:clipboard-notes` y una prueba manual en modo liviano.
 
 ### 10.7 Configuración y claves relevantes
 
@@ -1143,6 +1204,7 @@ Checklist obligatorio para cualquier cambio futuro:
 | `vega:basePath` (localStorage) | `C:\projects` | Ruta base escaneada |
 | `vega:gizmoPos` (localStorage) | — | Posición del botón de Gizmo |
 | `vega:taskPollMs` (localStorage) | `300000` | Cadencia del sondeo de tareas (ms) |
+| `vega:clipboardNotes` (localStorage) | `[]` | Notas del panel Portapapeles (tope 200) |
 
 Telemetría de gentle-ai: envía **solo metadatos** y se puede desactivar con
 `DO_NOT_TRACK=1` (o `GENTLE_AI_TELEMETRY=0`).

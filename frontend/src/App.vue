@@ -28,6 +28,7 @@ import SubagentsPanel from './components/SubagentsPanel.vue';
 import ConsumptionPanel from './components/ConsumptionPanel.vue';
 import VisualSettingsPanel from './components/VisualSettingsPanel.vue';
 import ServicesPanel from './components/ServicesPanel.vue';
+import ClipboardPanel from './components/ClipboardPanel.vue';
 import ThemeModeToggle from './components/ThemeModeToggle.vue';
 
 // Claves de localStorage PROPIAS de Vega para la lista de módulos cargados, el
@@ -518,22 +519,12 @@ watch(gizmoTargets, (targets) => {
       @close="pickerOpen = false"
     />
 
-    <!-- Servicios: overlay GRANDE de nivel superior (no el panel chico del menú
-         radial). Se dibuja como hermano, igual que el modal de módulos; al
-         cerrarlo se limpia `activePanel` sin reiniciar ninguna sesión. -->
-    <ServicesPanel
-      v-if="activePanel === 'services'"
-      @close="handleClosePanel"
-    />
-
     <!-- Menú radial: botón flotante + satélites + panel activo (slot). El
          contenido del slot lo decide `activePanel`. Va al final para quedar por
-         encima del resto. Cuando el panel activo es Servicios (overlay propio),
-         el menú no dibuja su caja chica. -->
+         encima del resto. -->
     <RadialMenu
       :open="menuOpen"
       :active-panel="activePanel"
-      :overlay-panel="activePanel === 'services'"
       :fetch-tasks="fetchGizmoTasks"
       @toggle="handleMenuToggle"
       @select-panel="handleSelectPanel"
@@ -609,8 +600,18 @@ watch(gizmoTargets, (targets) => {
         :modules="loadedModules"
       />
 
+      <!-- Servicios: explorador y probador de APIs (caja flotante del menú). -->
+      <ServicesPanel
+        v-else-if="activePanel === 'services'"
+        @close="handleClosePanel"
+      />
+
       <!-- Configuración visual: elección de paleta (actual clara / inversa oscura). -->
       <VisualSettingsPanel v-else-if="activePanel === 'visual'" />
+
+      <!-- Portapapeles: bloc de notas con varias notas (pegar/escribir, copiar,
+           borrar). Se guardan en localStorage, por eso siguen ahí al reabrir. -->
+      <ClipboardPanel v-else-if="activePanel === 'clipboard'" />
     </RadialMenu>
   </div>
 </template>

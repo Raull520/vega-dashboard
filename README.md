@@ -112,13 +112,18 @@ La salida queda en `frontend/dist/`.
    módulo** en la grilla. Gizmo además **resume las tareas** en la conversación.
    Cuando un worker necesita una decisión, la pregunta aparece en el panel
    **Gestor de tareas** (su propio botón en el menú radial) y se responde ahí.
-7. El satélite **Servicios** (menú radial) abre un **overlay grande** para
-   **consultar y probar** las APIs OpenAPI/Swagger internas. Lista las rutas de
+7. El satélite **Servicios** (menú radial) abre un panel para **consultar y
+   probar** las APIs OpenAPI/Swagger internas. Lista las rutas de
    Swagger cargadas, muestra los endpoints agrupados por tag con un buscador,
    arma un **formulario adaptativo desde el spec** (parámetros, cabeceras y
    cuerpo) y los **prueba de verdad**: los métodos que modifican piden
    confirmación y el **bridge hace de proxy** para evitar el CORS del navegador
    contra los hosts de la LAN.
+8. El satélite **Portapapeles** (menú radial) es un **bloc de notas** con varias
+   notas: escribís o pegás (si pegás en cualquier parte del panel, se crea una
+   nota al instante), y cada nota se puede **copiar** de vuelta o **borrar**. Las
+   notas se guardan solas en el navegador, así que siguen ahí al cerrar el panel,
+   recargar la página o cerrar la app.
 
 ### Detección de proyectos
 
@@ -146,9 +151,10 @@ cambia en vivo desde el panel **Configuración visual**. Los tokens base de
 El layout es de altura completa: la **grilla de proyectos** ocupa todo el centro
 (una tarjeta por módulo cargado, cada una con su conversación/consola y su barra
 de comando) y un **menú radial flotante** con el avatar de Gizmo abre, de a un
-panel por vez, los módulos, el chat principal, los subagentes, el gestor de
-tareas, el consumo, los servicios (como overlay grande) y la configuración
-visual. La grilla muestra siempre **2 módulos por fila** (2 columnas) sin
+panel por vez, los módulos, el chat principal, el consumo, los servicios, el
+Portapapeles (bloc de notas que se guarda solo), el gestor de tareas, los
+subagentes y la configuración visual. La grilla
+muestra siempre **2 módulos por fila** (2 columnas) sin
 importar el tamaño de la pantalla, y los extra bajan con scroll. Cada tarjeta se
 puede poner en **modo foco** para
 trabajar solo en ese módulo a pantalla completa, mientras los demás siguen en

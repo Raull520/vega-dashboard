@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "generate:palettes": "node scripts/generate-palettes.mjs"
+    "generate:palettes": "node scripts/generate-palettes.mjs",
+    "test:clipboard-notes": "node scripts/clipboard-notes.test.js"
   },
   "dependencies": {
     "@fortawesome/fontawesome-free": "^7.3.1",
