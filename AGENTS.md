@@ -57,7 +57,8 @@ vega-dashboard/
 │     ├─ gizmo-tokens.test.js   # Test del store y la cadena de tokens de Gizmo
 │     ├─ gizmo-agent.test.js    # Test del sync idempotente del agente Gizmo
 │     ├─ gizmo-parts.test.js    # Test de la traducción de partes JSONL
-│     └─ gizmo-orchestrator.test.js  # Test del chat principal (orquestador) vs proyectos
+│     ├─ gizmo-orchestrator.test.js  # Test del chat principal (orquestador) vs proyectos
+│     └─ gizmo-model.test.js    # Test del `--model#variante` (nunca `--variant`)
 ├─ agents/
 │  └─ gizmo.md                  # Agente Gizmo del repo (fuente única; el bridge lo sincroniza como vega-gizmo.md)
 ├─ scripts/
@@ -777,7 +778,12 @@ filtra por provider (`VEGA_MODELS_PROVIDERS`, por defecto **`opencode-go`**) y e
 endpoint también devuelve `defaultModel` (la IA configurada en gentle-ai, que el
 selector preselecciona). El bridge valida contra el catálogo, persiste la
 elección por objetivo (`bridge/data/module-models.json`, **no versionado**) y la
-aplica al próximo turno con `--model`/`--variant`.
+aplica al próximo turno **embebida en el valor de `--model`**:
+`--model provider/model#variante`. En opencode v2 la variante **NO** es un flag
+propio (`--variant` no existe y el proceso muere con *Unrecognized flag*); por eso
+el bridge arma el valor con `buildModelArg()` (`bridge/src/gizmoManager.js`) y no
+pasa nunca un `--variant`. Sin variante elegida, `--model` va solo (usa el default
+del modelo). Cubierto por `npm --prefix bridge run test:gizmo-model`.
 
 El panel **Monitoreo de Consumo** (menú radial) muestra, por proyecto activo, el
 modelo, la variante, los tokens usados y el costo. Sale del estado que ya difunde
@@ -1185,7 +1191,8 @@ Checklist obligatorio para cualquier cambio futuro:
 8. **Nada de `<iframe>`** ni nada que requiera sesiones compartidas.
 9. **Antes de cerrar**: `npm run build:frontend`, `npm run check:agent-prompt`,
    `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`,
-   `npm run test:clipboard-notes` y una prueba manual en modo liviano.
+   `npm --prefix bridge run test:gizmo-model`, `npm run test:clipboard-notes` y
+   una prueba manual en modo liviano.
 
 ### 10.7 Configuración y claves relevantes
 

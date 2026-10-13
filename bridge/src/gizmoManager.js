@@ -221,6 +221,30 @@ function getGizmoModel() {
   return gizmoModelCache;
 }
 
+/**
+ * Arma el valor de `--model` para `opencode run`.
+ *
+ * En opencode v2 la variante NO es un flag propio (`--variant` no existe): va
+ * EMBEBIDA en el valor del modelo con `#`, tal como lo documenta su ayuda:
+ * `--model, -m string  Model to use in the format provider/model#variant`.
+ * Pasarla como `--variant` hacía que el proceso muriera con "Unrecognized flag:
+ * --variant in command opencode run" (exit 1) y ningún turno podía arrancar.
+ *
+ * Sin variante devuelve el modelo solo, así opencode usa el default del modelo.
+ *
+ * @param {string} [model] Id `provider/model`.
+ * @param {string} [variant] Variante del modelo (high/low/max/default…).
+ * @returns {string} El valor para `--model`, o `''` si no hay modelo.
+ */
+export function buildModelArg(model, variant) {
+  const cleanModel = typeof model === 'string' ? model.trim() : '';
+  if (!cleanModel) {
+    return '';
+  }
+  const cleanVariant = typeof variant === 'string' ? variant.trim() : '';
+  return cleanVariant ? `${cleanModel}#${cleanVariant}` : cleanModel;
+}
+
 /** Estados posibles de un worker de Gizmo. */
 export const GIZMO_STATE = Object.freeze({
   QUEUED: 'queued',
@@ -1042,14 +1066,14 @@ export class GizmoManager extends EventEmitter {
     // en el parser de opencode: consume lo que sigue hasta el próximo flag. Por
     // eso los `--file` van ANTES de `--session`/`--format` y el mensaje queda al
     // final, detrás de un flag.
-    // run --agent <agente> [--model <m>] [--variant <v>] [--file <p>...] [--session <id>] --thinking --format json "<mensaje>"
+    // run --agent <agente> [--model <provider/model#variante>] [--file <p>...] [--session <id>] --thinking --format json "<mensaje>"
     // El agente es POR WORKER: orquestador para el chat principal, `vega-gizmo` para módulos.
+    // La variante va EMBEBIDA en `--model` (con `#`), nunca como `--variant`: ese
+    // flag no existe en opencode v2 y hacía morir el turno con "Unrecognized flag".
     let args = ['run', '--agent', worker.agent || 'vega-gizmo'];
-    if (worker.model) {
-      args.push('--model', worker.model);
-    }
-    if (worker.variant) {
-      args.push('--variant', worker.variant);
+    const modelArg = buildModelArg(worker.model, worker.variant);
+    if (modelArg) {
+      args.push('--model', modelArg);
     }
     for (const filePath of files) {
       args.push('--file', filePath);
