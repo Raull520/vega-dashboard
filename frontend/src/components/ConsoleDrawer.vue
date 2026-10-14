@@ -3,7 +3,8 @@
  * ConsoleDrawer.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: mostrar la salida (logs) de un proyecto en un panel
- * plegable y auto-scroll al final cuando llegan líneas nuevas.
+ * plegable y auto-scroll al final cuando llegan líneas nuevas (solo si el
+ * usuario ya estaba al final: si scrolleó, se respeta su posición).
  *
  * La terminal usa tipografía monoespaciada y colorea cada línea según su
  * stream: stdout (ice), stderr (rojo, excepción semántica) y gentle (sky). Las
@@ -14,7 +15,14 @@
  * tema claro. Es un acento intencional para leer logs monoespaciados, por eso
  * se mantiene `night` de fondo con texto `ice`, bien delimitado por su borde.
  */
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  forgetScroll,
+  isAtBottom,
+  offsetFromBottom,
+  rememberScroll,
+  resolveRestoreScroll
+} from '../utils/scrollMemory.js';
 import ThoughtBlock from './ThoughtBlock.vue';
 
 const props = defineProps({
@@ -27,6 +35,11 @@ const props = defineProps({
   fill: {
     type: Boolean,
     default: false
+  },
+  // Identidad del objetivo: con ella se recuerda dónde quedó el scroll.
+  scrollKey: {
+    type: String,
+    default: ''
   }
 });
 
@@ -79,16 +92,91 @@ function formatTime(ts) {
   return new Date(ts).toLocaleTimeString();
 }
 
-// Cuando llega una línea nueva, bajamos el scroll al final.
+// --- Scroll: por defecto abajo; si el usuario scrolleó, se respeta ------------
+// `stick` indica si seguimos al fondo. Arranca en true: la consola se muestra
+// desde las últimas líneas.
+const stick = ref(true);
+
+/** Medidas actuales del contenedor scrolleable. */
+function metrics() {
+  const element = scroller.value;
+  if (!element) {
+    return null;
+  }
+  return {
+    scrollHeight: element.scrollHeight,
+    scrollTop: element.scrollTop,
+    clientHeight: element.clientHeight
+  };
+}
+
+/** Recuerda la posición actual (distancia al fondo) para este objetivo. */
+function persistScroll() {
+  const current = metrics();
+  if (!current) {
+    return;
+  }
+  rememberScroll(props.scrollKey, offsetFromBottom(current));
+}
+
+/** El usuario scrolleó: respetamos su posición (y la recordamos). */
+function handleScroll() {
+  const current = metrics();
+  if (!current) {
+    return;
+  }
+  stick.value = isAtBottom(offsetFromBottom(current));
+  persistScroll();
+}
+
+// Al montar: volvemos a la posición recordada; si no hay, mostramos el final.
+onMounted(async () => {
+  await nextTick();
+  const element = scroller.value;
+  if (!element) {
+    return;
+  }
+  const restore = resolveRestoreScroll(props.scrollKey, element);
+  if (restore === null) {
+    element.scrollTop = element.scrollHeight;
+    stick.value = true;
+  } else {
+    element.scrollTop = restore;
+    stick.value = false;
+  }
+  persistScroll();
+});
+
+onBeforeUnmount(persistScroll);
+
+// Cuando llega una línea nueva, seguimos al final SOLO si el usuario ya estaba
+// ahí (y la consola está abierta).
 watch(
   () => props.logs.length,
   async () => {
+    // Consola limpiada: olvidamos la posición y arrancamos de cero.
+    if (props.logs.length === 0) {
+      forgetScroll(props.scrollKey);
+      await nextTick();
+      if (scroller.value) {
+        scroller.value.scrollTop = 0;
+      }
+      stick.value = true;
+      return;
+    }
     if (!open.value) {
+      return;
+    }
+    if (!stick.value) {
+      await nextTick();
+      persistScroll();
       return;
     }
     await nextTick();
     if (scroller.value) {
       scroller.value.scrollTop = scroller.value.scrollHeight;
+      stick.value = true;
+      persistScroll();
     }
   }
 );
@@ -130,6 +218,7 @@ watch(
       ref="scroller"
       class="console-font overflow-y-auto px-3 py-2 text-xs leading-relaxed"
       :class="fill ? 'min-h-0 flex-1' : 'max-h-56'"
+      @scroll.passive="handleScroll"
     >
       <p v-if="!hasLogs" class="text-sky/40">Aún no hay salida.</p>
       <template v-for="(segment, index) in segments" :key="index">

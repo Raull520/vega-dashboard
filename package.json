@@ -13,6 +13,7 @@
     "generate:palettes": "npm --prefix frontend run generate:palettes",
     "check:quoting": "npm --prefix bridge run check:quoting",
     "check:agent-prompt": "npm --prefix bridge run test:agent-prompt",
-    "test:clipboard-notes": "npm --prefix frontend run test:clipboard-notes"
+    "test:clipboard-notes": "npm --prefix frontend run test:clipboard-notes",
+    "test:scroll-memory": "npm --prefix frontend run test:scroll-memory"
   }
 }

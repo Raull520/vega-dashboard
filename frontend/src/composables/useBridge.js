@@ -17,10 +17,13 @@ const WS_PORT = 8787;
 // build de producción y en un entorno Node. Con optional chaining el módulo
 // sigue siendo importable fuera de Vite (por ejemplo en un test en Node).
 const IS_DEV = import.meta.env?.DEV === true;
-// Máximo de líneas de consola que guardamos por proyecto. Por defecto 200 (antes
-// 500); se puede sobrescribir desde localStorage['vega:maxLogLines'] con un
-// entero mayor que 0. Así el operador ajusta el historial sin recompilar.
-const DEFAULT_MAX_LOG_LINES = 200;
+// Tope OPCIONAL de líneas de consola que guardamos por proyecto. Por defecto NO
+// hay tope (0): la conversación completa se conserva, porque el operador
+// necesita poder releerla de punta a punta (antes se recortaba a 200 líneas y el
+// comienzo de la conversación desaparecía a medida que llegaban mensajes). En una
+// máquina lenta se puede imponer un tope con localStorage['vega:maxLogLines']
+// (entero mayor que 0). Ausente o inválido = sin tope.
+const DEFAULT_MAX_LOG_LINES = 0;
 const MAX_LOG_LINES_STORAGE_KEY = 'vega:maxLogLines';
 // Ventana de agrupado de logs ENTRANTES (~50 ms), espejo del bridge (T5): una
 // ráfaga de frames `log` se aplica en un solo tick para no re-renderizar por línea.
@@ -30,8 +33,9 @@ const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 10000;
 
 /**
- * Resuelve el límite de historial de logs: `localStorage['vega:maxLogLines']`
- * si es un entero > 0; en cualquier otro caso, el valor por defecto (200).
+ * Resuelve el tope de historial de logs: `localStorage['vega:maxLogLines']` si
+ * es un entero > 0; en cualquier otro caso, SIN tope (0). Así el historial solo
+ * se recorta si el operador lo pide a propósito.
  */
 function resolveMaxLogLines() {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -241,7 +245,8 @@ export function useBridge() {
   let reconnectTimer = null;
   let disposed = false;
 
-  // Límite de historial resuelto una vez por instancia (default 200, override).
+  // Tope de historial resuelto una vez por instancia (0 = sin tope, conservar
+  // todo; override explícito con `vega:maxLogLines`).
   const maxLogLines = resolveMaxLogLines();
 
   // Cola de logs entrantes (T7c). Acumulamos los frames `log` que llegan
@@ -258,16 +263,24 @@ export function useBridge() {
     return logs[projectId];
   }
 
-  /** Agrega una línea de log y recorta la lista si supera el máximo. */
+  /**
+   * Recorta el historial SOLO si hay un tope configurado. Sin tope (0) la
+   * conversación completa se conserva.
+   */
+  function trimBucket(bucket) {
+    if (maxLogLines > 0 && bucket.length > maxLogLines) {
+      bucket.splice(0, bucket.length - maxLogLines);
+    }
+  }
+
+  /** Agrega una línea de log y aplica el tope (si lo hay). */
   function appendLog({ projectId, stream, line, ts }) {
     if (!projectId) {
       return;
     }
     const bucket = ensureLogBucket(projectId);
     bucket.push({ stream, line, ts: ts || Date.now() });
-    if (bucket.length > maxLogLines) {
-      bucket.splice(0, bucket.length - maxLogLines);
-    }
+    trimBucket(bucket);
   }
 
   /**
@@ -319,8 +332,8 @@ export function useBridge() {
 
   /**
    * Agrega el eco local de un mensaje que escribió el usuario en el chat. Usa
-   * el mismo bucket de logs del objetivo (`projectId`) y respeta el máximo de
-   * líneas. El stream `user` es una convención del frontend: el bridge nunca lo
+   * el mismo bucket de logs del objetivo (`projectId`) y aplica el tope (si lo
+   * hay). El stream `user` es una convención del frontend: el bridge nunca lo
    * emite. Si el mensaje trae imágenes, guarda sus miniaturas para mostrarlas.
    */
   function appendUserMessage(projectId, line, attachments = []) {
@@ -337,9 +350,7 @@ export function useBridge() {
       entry.attachments = images;
     }
     bucket.push(entry);
-    if (bucket.length > maxLogLines) {
-      bucket.splice(0, bucket.length - maxLogLines);
-    }
+    trimBucket(bucket);
   }
 
   /**

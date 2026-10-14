@@ -474,6 +474,7 @@ async function removeSession(session) {
       </div>
       <ChatConversation
         :messages="logs"
+        :scroll-key="module.id"
         :question="gizmoQuestion"
         :typing="moduleBusy"
         show-debug

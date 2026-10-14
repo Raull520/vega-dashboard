@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "generate:palettes": "node scripts/generate-palettes.mjs",
-    "test:clipboard-notes": "node scripts/clipboard-notes.test.js"
+    "test:clipboard-notes": "node scripts/clipboard-notes.test.js",
+    "test:scroll-memory": "node scripts/scroll-memory.test.js"
   },
   "dependencies": {
     "@fortawesome/fontawesome-free": "^7.3.1",

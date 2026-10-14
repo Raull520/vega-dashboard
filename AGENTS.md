@@ -70,7 +70,8 @@ vega-dashboard/
 │  ├─ vite.config.js            # Configuración de Vite (Vue + Tailwind)
 │  ├─ scripts/
 │  │  ├─ generate-palettes.mjs   # Genera los temas de color (palettes.js + style.css)
-│  │  └─ clipboard-notes.test.js # Test (node) de la lógica del bloc de notas
+│  │  ├─ clipboard-notes.test.js # Test (node) de la lógica del bloc de notas
+│  │  └─ scroll-memory.test.js  # Test (node) de la memoria de scroll de las consolas
 │  ├─ public/
 │  │  ├─ gizmo.png              # Avatar de Gizmo (modo claro)
 │  │  └─ gizmo-invertido.png    # Avatar de Gizmo en modo OSCURO
@@ -87,7 +88,8 @@ vega-dashboard/
 │     │  ├─ moduleKey.js        # Clave normalizada de módulo (dedup)
 │     │  ├─ taskLabels.js       # Traduce estados/etiquetas de tareas al español
 │     │  ├─ palettes.js         # Metadata de las 50 paletas (id, nombre, muestra)
-│     │  └─ clipboardNotes.js   # Lógica pura del bloc de notas del Portapapeles
+│     │  ├─ clipboardNotes.js   # Lógica pura del bloc de notas del Portapapeles
+│     │  └─ scrollMemory.js     # Lógica pura del scroll de las consolas (por objetivo)
 │     └─ components/            # Piezas visuales reutilizables
 │        ├─ ProjectGrid.vue     # Grilla central: todos los módulos cargados a la vez
 │        ├─ ProjectCard.vue     # Un proyecto: cabecera + estado + conversación + comando
@@ -346,6 +348,13 @@ versiones se eliminaron (igual que el antiguo `GizmoAssistant.vue`).
    worker de ese módulo por `gizmo:stop`), un botón de **limpiar** y su botón de
    **foco**.
 
+   La **conversación de cada consola** se muestra por defecto desde los
+   **últimos mensajes** (pegada al fondo). Si scrolleás, tu posición se respeta
+   (los mensajes nuevos no te mueven la vista) y **se recuerda por objetivo**,
+   así vuelve donde la dejaste al minimizar/expandir consolas o cambiar de panel
+   (ver *10.4 Reglas de logs y render*). El historial **no se recorta**: podés
+   releer la conversación completa.
+
    Un módulo **sin tarea** (abierto desde *Módulos sin tareas*) arranca su sesión
    en modo **trabajo independiente**: en el primer turno el bridge antepone
    `MODULE_CHAT_PREAMBLE` (ver `gizmoManager.js`), que le indica a Gizmo **NO**
@@ -421,8 +430,9 @@ borra la conversación (y las imágenes mostradas) sin tocar lo no enviado.
 **Persistencia (localStorage propio de Vega)**: `vega:modules` (módulos
 cargados), `vega:selectedModule` (id resaltado), `vega:basePath` (ruta base),
 `vega:theme` (paleta/modo), `vega:gizmoPos` (posición del botón de Gizmo),
-`vega:taskPollMs` (cadencia del sondeo de tareas), `vega:maxLogLines` (historial
-de logs) y `vega:clipboardNotes` (notas del panel Portapapeles). `App.vue`
+`vega:taskPollMs` (cadencia del sondeo de tareas), `vega:maxLogLines` (tope
+opcional del historial de logs) y `vega:clipboardNotes` (notas del panel
+Portapapeles). `App.vue`
 restaura módulos y resaltado al recargar.
 
 ### Panel Portapapeles (bloc de notas)
@@ -900,6 +910,18 @@ cualquier ruta **fuera** de `C:\projects` sigue bloqueada. Las reglas de
 `edit`/`bash` no cambian (`git commit/push/rebase/reset` siguen denegados;
 `Gruntfile`/`callservices`/`index` siguen en `ask`).
 
+**Ojo con el alcance: el permiso NO acota a un módulo.** El allow-list es
+deliberadamente amplio (lo necesitan la carpeta de candidatos `_gizmo` del modo
+voluntad y el caso "Dev pide revisar otro módulo"), y además el permiso de
+`grep` se controla por **patrón, no por path**: no hay forma de expresar "solo mi
+módulo" en `permission`. Por eso el alcance real lo fija una **regla
+conversacional** en `agents/gizmo.md` (*Alcance de trabajo: UN módulo a la
+vez*): buscar siempre dentro de la carpeta del módulo elegido, acotando con
+`path` + `include`, y leer un módulo ajeno **solo** si Dev lo nombra. El motivo
+duro es el timeout: `grep`/`glob` de OpenCode cortan a los **30 segundos**
+(`Search timed out after 30 seconds`), y `C:\projects` tiene ~20.000 archivos
+(`project-client` solo, ~6.000), así que un barrido de la raíz falla siempre.
+
 ### Continuidad de la conversación (T13)
 
 OpenCode guarda las sesiones **por proyecto (según el directorio de trabajo)**.
@@ -1127,7 +1149,8 @@ cambia con `PORT`.
 | `bridge/src/gizmoManager.js` | Los turnos de Gizmo piden cupo al **mismo** limitador; los que no consiguen quedan en `queued` ("En cola") y arrancan solos. |
 | `bridge/src/wsHub.js` | **Batching de logs** (~50 ms FIFO) y **verifyClient de origen local** en el handshake del WebSocket. |
 | `bridge/server.js` | Sirve **`frontend/dist` + fallback SPA** (sin tapar `/api` ni `/ws`); **escucha en loopback (`HOST`)**; **CORS restringido** a orígenes locales; `MAX_CONCURRENCY` con parse NaN-safe; inyecta el limitador en ambos managers. |
-| `frontend/src/composables/useBridge.js` | Origen del bridge según modo; historial de logs **200** (`localStorage['vega:maxLogLines']`); batching de logs entrantes. |
+| `frontend/src/composables/useBridge.js` | Origen del bridge según modo; historial de logs **completo** (tope opcional con `localStorage['vega:maxLogLines']`, `0`/ausente = sin tope); batching de logs entrantes. |
+| `frontend/src/utils/scrollMemory.js` | Lógica **pura** del scroll de las consolas: recuerda por objetivo dónde lo dejó el usuario (distancia al fondo), para no moverle la vista y restaurarla al remontar. |
 | `frontend/src/main.js` | **Font Awesome Solid-only** (menos CSS/fuentes). |
 | `bridge/src/gizmoTokens.js` | Store local del token vivo de Gizmo (gitignored) y sincronización a `process.env`. |
 | `bridge/src/gizmoAgent.js` | Sincroniza `agents/gizmo.md` como `~/.config/opencode/agent/vega-gizmo.md` (idempotente; nunca lanza). El bridge lo llama al arrancar. |
@@ -1151,8 +1174,16 @@ cambia con `PORT`.
 
 ### 10.4 Reglas de logs y render
 
-- El historial por proyecto está acotado a **200 líneas** (configurable con
-  `localStorage['vega:maxLogLines']`).
+- El historial por proyecto **no se recorta** por defecto: la conversación
+  completa se conserva (así podés releerla de punta a punta). El tope es
+  **opcional** con `localStorage['vega:maxLogLines']` (entero > 0); `0`, ausente
+  o inválido = sin tope.
+- **Scroll de las consolas** (`ChatConversation.vue` y `ConsoleDrawer.vue`): por
+  defecto se muestran los ÚLTIMOS mensajes (pegadas al fondo). Si el usuario
+  scrollea, su posición **se respeta** (los mensajes nuevos no le mueven la
+  vista) y se **recuerda por objetivo** (`scrollMemory.js`), así vuelve donde la
+  dejó al minimizar/expandir consolas o cambiar de panel. El umbral de "pegado al
+  fondo" es `BOTTOM_THRESHOLD` (32 px).
 - Los logs se **batchean a ~50 ms** en ambos lados. El shape exacto
   `{ type:'log', payload:{ projectId, stream, line, ts } }` y el orden
   log-vs-log se preservan.
@@ -1191,8 +1222,8 @@ Checklist obligatorio para cualquier cambio futuro:
 8. **Nada de `<iframe>`** ni nada que requiera sesiones compartidas.
 9. **Antes de cerrar**: `npm run build:frontend`, `npm run check:agent-prompt`,
    `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`,
-   `npm --prefix bridge run test:gizmo-model`, `npm run test:clipboard-notes` y
-   una prueba manual en modo liviano.
+   `npm --prefix bridge run test:gizmo-model`, `npm run test:clipboard-notes`,
+   `npm run test:scroll-memory` y una prueba manual en modo liviano.
 
 ### 10.7 Configuración y claves relevantes
 
@@ -1206,7 +1237,7 @@ Checklist obligatorio para cualquier cambio futuro:
 | `VEGA_MAIN_CHAT_AGENT` | `gentle-orchestrator` | Agente del chat principal (`__gizmo__`) |
 | `VEGA_GIZMO_AGENT` | `vega-gizmo` | Agente de los proyectos de módulo |
 | `VEGA_MODELS_PROVIDERS` | `opencode-go` | Providers del catálogo de modelos |
-| `vega:maxLogLines` (localStorage) | `200` | Historial de logs por proyecto |
+| `vega:maxLogLines` (localStorage) | — (sin tope) | Tope OPCIONAL del historial de logs por proyecto (`0`/ausente = se conserva toda la conversación) |
 | `vega:theme` (localStorage) | `blue-light` | Paleta + modo del tema |
 | `vega:basePath` (localStorage) | `C:\projects` | Ruta base escaneada |
 | `vega:gizmoPos` (localStorage) | — | Posición del botón de Gizmo |

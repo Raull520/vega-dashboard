@@ -754,6 +754,7 @@ function handleConversationAnswer(option) {
         <div class="min-h-0 flex-1">
           <ChatConversation
             :messages="currentLogs"
+            :scroll-key="target"
             :question="gizmoQuestion"
             :typing="gizmoBusy"
             fill
@@ -773,7 +774,7 @@ function handleConversationAnswer(option) {
 
       <!-- Cualquier otro objetivo: terminal oscura de siempre. -->
       <div v-else class="h-full min-h-0 pb-2">
-        <ConsoleDrawer :logs="currentLogs" fill @clear="emit('clear-logs', target)" />
+        <ConsoleDrawer :logs="currentLogs" :scroll-key="target" fill @clear="emit('clear-logs', target)" />
       </div>
     </div>
 

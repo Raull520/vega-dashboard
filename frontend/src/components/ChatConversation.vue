@@ -25,10 +25,20 @@
  * palabras clave) abre un campo de texto para escribir la propia. Tras enviar,
  * las opciones se ocultan hasta que llegue una pregunta nueva.
  *
- * Auto-scroll al fondo cuando cambia la cantidad de mensajes.
+ * Scroll de la conversación: por defecto se muestra desde los ÚLTIMOS mensajes
+ * (pegada al fondo). Si el usuario scrollea, su posición se respeta (los
+ * mensajes nuevos NO le mueven la vista) y se recuerda por `scrollKey`, así al
+ * minimizar/expandir consolas o cambiar de panel vuelve donde la dejó.
  */
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { extractNumberedOptions, formatMessageHtml, isFreeTextOption, stripAnsi } from '../utils/messageFormat.js';
+import {
+  forgetScroll,
+  isAtBottom,
+  offsetFromBottom,
+  rememberScroll,
+  resolveRestoreScroll
+} from '../utils/scrollMemory.js';
 import ThoughtBlock from './ThoughtBlock.vue';
 
 const props = defineProps({
@@ -59,6 +69,12 @@ const props = defineProps({
   typing: {
     type: Boolean,
     default: false
+  },
+  // Identidad del objetivo (proyecto u objetivo virtual). Con ella se recuerda
+  // dónde quedó el scroll, para restaurarlo al remontar la consola.
+  scrollKey: {
+    type: String,
+    default: ''
   }
 });
 
@@ -325,15 +341,99 @@ function formatTime(ts) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-// Al llegar mensajes nuevos (o al mostrar/ocultar el detalle), bajamos el
-// scroll al final.
+// --- Scroll de la conversación -------------------------------------------------
+// `stick` indica si seguimos al fondo. Arranca en true: por defecto la consola
+// se muestra desde los ÚLTIMOS mensajes.
+const stick = ref(true);
+
+/** Medidas actuales del contenedor scrolleable. */
+function metrics() {
+  const element = scroller.value;
+  if (!element) {
+    return null;
+  }
+  return {
+    scrollHeight: element.scrollHeight,
+    scrollTop: element.scrollTop,
+    clientHeight: element.clientHeight
+  };
+}
+
+/** Recuerda la posición actual (distancia al fondo) para este objetivo. */
+function persistScroll() {
+  const current = metrics();
+  if (!current) {
+    return;
+  }
+  rememberScroll(props.scrollKey, offsetFromBottom(current));
+}
+
+/** Lleva la conversación al fondo y vuelve a "seguir" los mensajes nuevos. */
+async function scrollToBottom() {
+  await nextTick();
+  const element = scroller.value;
+  if (!element) {
+    return;
+  }
+  element.scrollTop = element.scrollHeight;
+  stick.value = true;
+  persistScroll();
+}
+
+/** El usuario scrolleó: respetamos su posición (y la recordamos). */
+function handleScroll() {
+  const current = metrics();
+  if (!current) {
+    return;
+  }
+  stick.value = isAtBottom(offsetFromBottom(current));
+  persistScroll();
+}
+
+// Al montar: si el usuario había dejado la conversación a mitad, volvemos ahí;
+// si no (o si estaba al fondo), mostramos los últimos mensajes.
+onMounted(async () => {
+  await nextTick();
+  const element = scroller.value;
+  if (!element) {
+    return;
+  }
+  const restore = resolveRestoreScroll(props.scrollKey, element);
+  if (restore === null) {
+    element.scrollTop = element.scrollHeight;
+    stick.value = true;
+  } else {
+    element.scrollTop = restore;
+    stick.value = false;
+  }
+  persistScroll();
+});
+
+onBeforeUnmount(persistScroll);
+
+// Al llegar mensajes nuevos (o al mostrar/ocultar el detalle) seguimos al fondo
+// SOLO si el usuario ya estaba ahí; si scrolleó, le dejamos la vista quieta.
 watch(
   () => [props.messages.length, props.showDebug, props.typing, actionOptions.value.length, questionText.value],
   async () => {
-    await nextTick();
-    if (scroller.value) {
-      scroller.value.scrollTop = scroller.value.scrollHeight;
+    // Conversación limpiada: olvidamos la posición y arrancamos de cero.
+    if (props.messages.length === 0) {
+      forgetScroll(props.scrollKey);
+      await nextTick();
+      if (scroller.value) {
+        scroller.value.scrollTop = 0;
+      }
+      stick.value = true;
+      return;
     }
+    if (stick.value) {
+      await scrollToBottom();
+      return;
+    }
+    // Sin mover la vista, refrescamos la memoria con la distancia al fondo ya
+    // recalculada (el contenedor creció con los mensajes nuevos).
+    await nextTick();
+    persistScroll();
   }
 );
 </script>
@@ -343,6 +443,7 @@ watch(
     ref="scroller"
     class="overflow-y-auto rounded-lg border border-sky/50 bg-ice/40 px-3 py-3"
     :class="fill ? 'h-full min-h-0' : 'max-h-[60vh] min-h-[120px]'"
+    @scroll.passive="handleScroll"
   >
     <p v-if="groups.length === 0" class="text-center text-[11px] text-steel">Aún no hay mensajes.</p>
 
