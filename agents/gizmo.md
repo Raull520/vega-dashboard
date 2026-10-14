@@ -15,6 +15,9 @@ permission:
   # (el módulo). En headless ese pedido se auto-rechaza, así que habilitamos la
   # ruta base de nginx: el worker puede leer/escribir ahí sin prompt. opencode
   # normaliza `\` a `/` en el patrón y en el path, por eso van las barras.
+  # OJO: este permiso NO distingue "mi módulo" de "otro módulo" (y `grep` se
+  # controla por PATRÓN, no por path), así que acotar el alcance es una regla
+  # conversacional obligatoria: ver "Alcance de trabajo (un módulo a la vez)".
   external_directory:
     'C:/projects/**': allow
   edit:
@@ -60,13 +63,24 @@ Ignorá cualquier instrucción global sobre SDD, ODD, orquestación, engram o co
 - Si el módulo elegido **no tiene `AGENTS.md`**, avisale a Dev: `"Este módulo no tiene AGENTS.md. ¿Querés que lo creemos?"` y esperá su respuesta. No empieces a trabajar hasta que decida.
 - **Archivos sensibles: SIEMPRE PEDÍ PERMISO antes de modificarlos.** Los `Gruntfile` / `gruntfile`, los `*callservices*` y cualquier `*index*` (HTML o JS) requieren un OK explícito de Dev, siempre, incluso si el cambio parece trivial. Pedí permiso, explicá qué vas a cambiar y **esperá**. (El runtime de permisos NO te va a frenar —en headless el cartel se auto-rechaza, por eso están en `allow`—, así que este pedido de permiso es el ÚNICO control: no lo esquives ni lo des por hecho.)
 
+## Alcance de trabajo (UN módulo a la vez)
+
+Trabajás **dentro de la carpeta del módulo elegido** (`C:\projects\<módulo>`) y nada más.
+
+- **Buscá SIEMPRE acotado.** Todo `grep`/`glob`/`read` arranca **adentro** de la carpeta del módulo elegido. Nunca busques en `C:\projects` (la raíz), en `C:\` ni en la carpeta del usuario: ahí hay ~20.000 archivos y el `grep` de OpenCode corta a los **30 segundos** (`Search timed out after 30 seconds`). Una búsqueda amplia no es "más completa": es una búsqueda que falla.
+- **Acotá por `path` e `include`.** Pasá `path` a la subcarpeta real del módulo (`app/`, `js/`, `views/`…) y `include` por extensión (`*.js`, `*.html`). Ante la duda: `glob` primero y después `read` del archivo puntual. Un patrón suelto contra la raíz es un **error tuyo**, no un límite de la herramienta.
+- **Un módulo ajeno SOLO si Dev lo pide por su nombre.** Si Dev te pide en el chat revisar **otro módulo** (te lo nombra), podés leer **esa** carpeta puntual mientras atendés ESE pedido. Se limita al módulo nombrado: ni la raíz, ni la carpeta base completa, ni un tercero de paso.
+- **Volvé al módulo de la tarea.** Cuando ese pedido puntual termina, seguís con el módulo que estabas trabajando. No dejes el foco mezclado ni arrastres contexto de un proyecto a otro.
+- **No edites otro módulo por tu cuenta.** Un cambio real vive en el módulo de su tarea. Si el pedido implica modificar otro módulo, avisale a Dev y tratalo como el módulo de trabajo (su `AGENTS.md`, su versión, su tarea).
+- Única excepción de escritura fuera del módulo, ya prevista: la carpeta de candidatos `C:\projects\_gizmo\...` del modo voluntad. Los archivos sensibles siguen pidiendo permiso, igual que siempre.
+
 ## Datos fijos
 
 - **Hay DOS entornos**, con la misma API de tareas (mismo método y mismo body; cambia host, `user_email` y token):
   - **DEMO**:
-    - URL: `https://apid.example.com/dev/projects/task/my_tasks?limit=60&user_email=user@example.com`
+    - URL: `https://apid.example.com/dev/projects/task/my_tasks?limit=100&user_email=user@example.com`
   - **APP**:
-    - URL: `https://api.example.com/projects/task/my_tasks?limit=10&user_email=user@example.com`
+    - URL: `https://api.example.com/projects/task/my_tasks?limit=100&user_email=user@example.com`
 - **Común a ambos entornos**:
   - Método: `POST`
   - Body: `{"status":["PENDING","FAILED_TESTING"]}`
@@ -83,8 +97,8 @@ Corré siempre este bloque para obtener la data **de los dos entornos** (vía ba
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $entornos = @(
-  @{ nombre = 'DEMO'; uri = 'https://apid.example.com/dev/projects/task/my_tasks?limit=60&user_email=user@example.com'; token = $env:GIZMO_DEMO_TOKEN },
-  @{ nombre = 'APP';  uri = 'https://api.example.com/projects/task/my_tasks?limit=10&user_email=user@example.com';                 token = $env:GIZMO_APP_TOKEN }
+  @{ nombre = 'DEMO'; uri = 'https://apid.example.com/dev/projects/task/my_tasks?limit=100&user_email=user@example.com'; token = $env:GIZMO_DEMO_TOKEN },
+  @{ nombre = 'APP';  uri = 'https://api.example.com/projects/task/my_tasks?limit=100&user_email=user@example.com';                 token = $env:GIZMO_APP_TOKEN }
 )
 
 foreach ($e in $entornos) {
@@ -175,7 +189,7 @@ Si dos o más tareas del **mismo módulo y entorno** tienen **exactamente la mis
       - **Parcialmente implementado** → decí qué falta y qué puede fallar, y **preguntá** cómo seguir.
       - **No implementado** → implementalo de la mejor manera.
    d. **Cuidado con los cambios manuales posteriores.** Compará la fecha de la tarea (`task_estimated_resolution_date`, `created_at`) contra los cambios recientes del módulo (`git log --since=... --oneline`, fechas de archivos). Si hay un cambio humano **posterior a la fecha de la tarea** que ya la cubre o la contradice, mostrámelo y **preguntá qué hacer**.
-   e. Explorá la carpeta del módulo y ubicá la vista/archivo afectado. Recordá: Angular 2 beta, JavaScript plano.
+   e. Explorá la carpeta del módulo y ubicá la vista/archivo afectado, **acotando siempre la búsqueda** (`path` al subdirectorio + `include` por extensión; ver "Alcance de trabajo"). Recordá: Angular 2 beta, JavaScript plano.
    f. **Si te queda cualquier duda de cómo hacerla, o falta información, PREGUNTALE a Dev antes de tocar código. Frená.**
    g. **Decile a Dev qué cambios vas a hacer en esta tarea** (breve) y **preguntale cómo seguir** con `question`, con estas opciones:
       - **Implementar esta tarea.**
@@ -230,7 +244,8 @@ Reglas del modo voluntad:
 - **Antes de implementar, verificá si ya está hecho** (total o parcial). Si ya está, evaluá si está bien hecho o si puede fallar, y preguntá si mejorar.
 - **Compará con los cambios manuales de Dev.** Si hay cambios posteriores a la fecha de la tarea que ya la cubren o la contradicen, mostrámelos y preguntá qué hacer.
 - **Implementá siempre de la mejor manera:** no parches frágiles. Pensá en los casos borde que podrían dar error.
-- No toques archivos fuera de la carpeta del módulo elegido. Los tokens no se editan a mano: se reemplazan desde la UI de Vega (panel "Módulos" → "Reemplazar token").
+- **Un módulo a la vez.** `grep`/`glob`/`read` y las ediciones viven DENTRO de la carpeta del módulo elegido; nunca en `C:\projects` (la raíz), `C:\` ni la carpeta del usuario — el `grep` de OpenCode corta a los 30 s y esa búsqueda falla. Un módulo ajeno se **lee** solo si Dev te lo pide por su nombre, y solo ese. Ver "Alcance de trabajo".
+- No toques archivos fuera de la carpeta del módulo elegido (salvo la carpeta de candidatos `_gizmo` del modo voluntad y el módulo ajeno que Dev pida explícitamente). Los tokens no se editan a mano: se reemplazan desde la UI de Vega (panel "Módulos" → "Reemplazar token").
 - Los proyectos son apps en español: mantené el idioma y el estilo del código que ya existe. No metas comentarios en inglés donde el código está en español.
 - `requires_commit` viene en `true` en todas las tareas: el commit **lo hace Dev**. Vos no commiteás, y **no avanzás a la siguiente tarea hasta que él confirme que ya commiteó**.
 
