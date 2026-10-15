@@ -206,15 +206,16 @@ en la **consola del proyecto** de ese módulo.
 
 Una ruta inválida o inexistente devuelve HTTP `400` con `{ "error": "<mensaje>" }`.
 
-Las tareas de Gizmo (`GET /api/gizmo/tasks`) consultan dos entornos (DEMO y
-APP). Las URLs y los tokens se resuelven en el **bridge**, nunca en el
-navegador. La resolución de cada token, de mayor a menor prioridad, es:
+Las tareas de Gizmo (`GET /api/gizmo/tasks`) consultan Acme en el entorno
+`APP` (la instancia de desarrollo, DEMO, se retiró: ya no recibe tareas). Las URLs
+y los tokens se resuelven en el **bridge**, nunca en el navegador. La resolución
+del token, de mayor a menor prioridad, es:
 
-1. variable de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` (override de ops);
+1. variable de entorno `GIZMO_APP_TOKEN` (override de ops);
 2. store local `bridge/data/gizmo-tokens.json` (**no versionado**: ahí vive el
    token vivo que se reemplaza desde la UI).
 
-Si no hay token en ninguna de las dos capas, ese entorno se reporta como
+Si no hay token en ninguna de las dos capas, el entorno se reporta como
 `Configuración incompleta`. **No hay token por defecto commiteado**: el repo no
 lleva ningún token.
 
@@ -223,7 +224,7 @@ navegador: el bridge consulta las APIs y envía solo el resumen agregado. Los
 correos de quien creó cada tarea sí se muestran, porque forman parte de ese
 resumen. El token vivo queda en el store local gitignored.
 
-Si un entorno devuelve **401/403** (token vencido), el panel **Módulos** ofrece
+Si el entorno devuelve **401/403** (token vencido), el panel **Módulos** ofrece
 **Reemplazar token**: un modal donde se pega el token nuevo. El bridge lo
 **valida** contra la API y, si responde OK, lo persiste en el store y lo inyecta
 en los procesos hijos, sin reiniciar el bridge.
@@ -317,7 +318,7 @@ vega-dashboard/
 │  │  ├─ processManager.js   # Ciclo de vida de procesos + concurrencia
 │  │  ├─ wsHub.js            # Hub WebSocket + enrutamiento de mensajes
 │  │  ├─ spawnCommand.js     # Spawn seguro multiplataforma (comillas en Windows)
-│  │  ├─ gizmo.js            # Consulta tareas pendientes de Gizmo (DEMO/APP)
+│  │  ├─ gizmo.js            # Consulta tareas pendientes de Gizmo (entorno APP)
 │  │  ├─ gizmoAgent.js       # Sincroniza agents/gizmo.md como vega-gizmo.md global
 │  │  └─ gizmoManager.js     # Turnos de trabajo del agente Gizmo por módulo
 │  └─ scripts/

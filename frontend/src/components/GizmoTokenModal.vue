@@ -3,7 +3,7 @@
  * GizmoTokenModal.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: permitir reemplazar, desde la interfaz, el token vencido de
- * uno o más entornos de Acme (DEMO/APP) sin editar archivos a mano.
+ * uno o más entornos de Acme sin editar archivos a mano.
  *
  * Muestra un campo de contraseña por entorno fallido y un botón
  * "Guardar y reintentar". Valida cada token contra la API del bridge antes de

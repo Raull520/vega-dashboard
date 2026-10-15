@@ -145,7 +145,7 @@ const pos = ref(clampPos(loadPos()));
 // Tamaño de la ventana; se actualiza al redimensionar y alimenta el menú.
 const viewport = ref(readViewport());
 
-// Resumen de tareas para la insignia: total (suma de DEMO+APP) y cuántas están
+// Resumen de tareas para la insignia: total de los entornos y cuántas están
 // en FAILED_TESTING (define el color: rojo solo si hay alguna fallada).
 const taskSummary = ref(null);
 // Avisos efímeros de tareas nuevas/devueltas (solo estéticos, no interactivos).
@@ -530,7 +530,7 @@ onBeforeUnmount(() => {
     @pointercancel="onPointerCancel"
   >
     <img :src="gizmoAvatar" alt="Gizmo" class="h-12 w-12 object-contain" draggable="false" />
-    <!-- Insignia con el total de tareas pendientes (DEMO + APP). Roja solo si
+    <!-- Insignia con el total de tareas pendientes. Roja solo si
          hay alguna en FAILED_TESTING. -->
     <span
       v-if="taskSummary?.total > 0"

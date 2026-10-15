@@ -7,12 +7,28 @@
  *  2. Cada módulo trae un array `tasks` con `{ id, status, description, email, date }`.
  *  3. El correo prioriza `created_by` (creador) y cae a `tester_email`.
  *  4. El resultado NO incluye tokens ni URLs.
+ *  5. GUARD del archivo del agente: declara EXACTAMENTE una URL de tareas, y es
+ *     la de producción. El parser elige por POSICIÓN, así que una segunda URL
+ *     volvería a habilitar el enrutado silencioso de la credencial al host de
+ *     desarrollo (ver `odd/tasks/app-only-tasks.md`, S3).
  *
  * Uso: `node scripts/gizmo-tasks.test.js`
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { summarizeEnvironment } from '../src/gizmo.js';
+import { summarizeEnvironment, extractTaskUrls } from '../src/gizmo.js';
+
+// Ruta del archivo del agente del repo (misma que resuelve `gizmo.js`).
+const AGENT_FILE = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  'agents',
+  'gizmo.md'
+);
 
 // Contadores simples para el resumen final.
 let passed = 0;
@@ -64,10 +80,10 @@ const sampleResults = [
 
 console.log('=== gizmo-tasks test: summarizeEnvironment (tareas por entorno) ===\n');
 
-const env = summarizeEnvironment('DEMO', sampleResults);
+const env = summarizeEnvironment('APP', sampleResults);
 
 step('entorno: conserva name, ok, count y failedTesting', () => {
-  assert.equal(env.name, 'DEMO');
+  assert.equal(env.name, 'APP');
   assert.equal(env.ok, true);
   assert.equal(env.count, 3);
   assert.equal(env.failedTesting, 1);
@@ -138,6 +154,52 @@ step('seguridad: el resumen no incluye tokens ni URLs', () => {
     assert.equal('token' in module, false);
     assert.equal('url' in module, false);
   }
+});
+
+// --- GUARD del archivo del agente (ver S3 en odd/tasks/app-only-tasks.md) ---
+step('GUARD: agents/gizmo.md declara EXACTAMENTE una URL de tareas', () => {
+  const urls = extractTaskUrls(fs.readFileSync(AGENT_FILE, 'utf8'));
+  assert.equal(
+    urls.length,
+    1,
+    `el parser elige la URL por POSICIÓN: con ${urls.length} URLs el token podría ir al host equivocado`
+  );
+});
+
+step('GUARD: la única URL de tareas es la de PRODUCCIÓN, no la de desarrollo', () => {
+  const [url] = extractTaskUrls(fs.readFileSync(AGENT_FILE, 'utf8'));
+  assert.ok(!url.includes('/dev/'), `la URL no puede ser la instancia de desarrollo: ${url}`);
+  assert.ok(url.includes('api.example.com'), `debe ser la API de producción: ${url}`);
+});
+
+step('GUARD: el archivo del agente no usa el token de DEMO', () => {
+  const raw = fs.readFileSync(AGENT_FILE, 'utf8');
+  assert.ok(
+    !raw.includes('$env:GIZMO_DEMO_TOKEN'),
+    'no puede quedar una referencia al token de DEMO'
+  );
+});
+
+step('extractTaskUrls: un bloque de código NO se cuenta como URL', () => {
+  // Regresión real: el regex viejo (`/`([^`]*my_tasks[^`]*)`/`) atravesaba los
+  // cercos ``` del archivo del agente y capturaba el bloque ENTERO, porque
+  // también contiene `my_tasks`. Eso convertía una sola URL real en dos y, con el
+  // fail-closed, dejaba al entorno sin configuración.
+  const raw = [
+    '- URL: `https://api.example.com/task/my_tasks?limit=1`',
+    '',
+    '```powershell',
+    "$uri = 'https://api.example.com/task/my_tasks?limit=1'",
+    "Write-Output 'listo'",
+    '```'
+  ].join('\n');
+  assert.equal(extractTaskUrls(raw).length, 1);
+});
+
+step('extractTaskUrls: sin URLs devuelve una lista vacía (no lanza)', () => {
+  assert.deepEqual(extractTaskUrls(''), []);
+  assert.deepEqual(extractTaskUrls(null), []);
+  assert.deepEqual(extractTaskUrls('texto sin ninguna url de tareas'), []);
 });
 
 console.log(`\nresult: ${failed === 0 ? 'PASS' : 'FAIL'} (${passed} passed, ${failed} failed)`);

@@ -9,7 +9,7 @@
  *  - GET  /api/health   → { ok: true }
  *  - POST /api/scan     → { basePath, projects: [...] }
  *  - GET  /api/commands → { ok: true, commands: [...] } (slash-commands)
- *  - GET  /api/gizmo/tasks  → resumen de tareas pendientes (DEMO/APP)
+ *  - GET  /api/gizmo/tasks  → resumen de tareas pendientes (APP)
  *  - GET  /api/gizmo/tokens → { ok, environments: [{ name, configured }] }
  *  - POST /api/gizmo/tokens → valida y persiste el token de un entorno
  *  - GET  /api/services         → { ok, apis: [...] } (lista de APIs Swagger)
@@ -155,7 +155,7 @@ app.post('/api/scan', async (req, res) => {
   }
 });
 
-// Tareas pendientes de Gizmo (entornos DEMO y APP de Acme). El resumen se
+// Tareas pendientes de Gizmo (entorno APP de Acme). El resumen se
 // calcula en el bridge para no exponer tokens ni URLs al frontend.
 app.get('/api/gizmo/tasks', async (_req, res) => {
   try {
@@ -173,10 +173,7 @@ app.get('/api/gizmo/tokens', (_req, res) => {
   const status = tokenStatus();
   res.json({
     ok: true,
-    environments: [
-      { name: 'DEMO', configured: Boolean(status.DEMO) },
-      { name: 'APP', configured: Boolean(status.APP) }
-    ]
+    environments: [{ name: 'APP', configured: Boolean(status.APP) }]
   });
 });
 
@@ -186,7 +183,7 @@ app.get('/api/gizmo/tokens', (_req, res) => {
 app.post('/api/gizmo/tokens', async (req, res) => {
   const { environment, token } = req.body || {};
   const name = typeof environment === 'string' ? environment.trim().toUpperCase() : '';
-  if (name !== 'DEMO' && name !== 'APP') {
+  if (name !== 'APP') {
     return res.status(400).json({ ok: false, error: `Entorno no válido: ${environment ?? ''}` });
   }
   const value = typeof token === 'string' ? token.trim() : '';

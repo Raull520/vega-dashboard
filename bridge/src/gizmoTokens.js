@@ -1,18 +1,21 @@
 /**
  * gizmoTokens.js
  * ---------------------------------------------------------------------------
- * Responsabilidad: persistir el token VIVO de cada entorno de Acme
- * (DEMO/APP) en `bridge/data/gizmo-tokens.json` y mantener `process.env`
- * sincronizado para que los procesos hijos de `opencode` hereden el token
- * fresco sin reiniciar el bridge.
+ * Responsabilidad: persistir el token VIVO del entorno de Acme (APP) en
+ * `bridge/data/gizmo-tokens.json` y mantener `process.env` sincronizado para que
+ * los procesos hijos de `opencode` hereden el token fresco sin reiniciar el
+ * bridge.
  *
- * Cadena de resolución de un token (de mayor a menor prioridad):
+ * Cadena de resolución del token (de mayor a menor prioridad):
  *   1. variable de entorno externa (override de operaciones);
  *   2. store local `bridge/data/gizmo-tokens.json` (el token vivo);
  *   3. token por defecto del archivo del agente (lo resuelve `gizmo.js`).
  *
  * El archivo NO se versiona (está en `.gitignore`). Nunca se registran ni se
  * devuelven los valores: `tokenStatus()` solo expone booleanos.
+ *
+ * Una clave ajena en el store (por ejemplo `DEMO`, de una versión anterior) se
+ * IGNORA en vez de romper: solo se leen los entornos de `ENV_NAMES`.
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -29,19 +32,20 @@ function resolveDataFile() {
   return process.env.GIZMO_TOKENS_FILE || DEFAULT_DATA_FILE;
 }
 
-// Nombres de entorno válidos (los mismos que usa gizmo.js).
-const ENV_NAMES = ['DEMO', 'APP'];
+// Nombres de entorno válidos (los mismos que usa gizmo.js). Hoy hay uno solo:
+// Acme dejó de recibir tareas en DEMO, así que la instancia de desarrollo se
+// retiró del sistema.
+const ENV_NAMES = ['APP'];
 
 // Variables de entorno externas capturadas al cargar el módulo. Si el operador
 // las definió, GANAN sobre el store: applyToEnv nunca las pisa.
 const ORIGINAL_ENV = {
-  DEMO: process.env.GIZMO_DEMO_TOKEN || '',
   APP: process.env.GIZMO_APP_TOKEN || ''
 };
 
 /** Devuelve la clave de `process.env` que corresponde a un entorno. */
 function envKey(name) {
-  return name === 'DEMO' ? 'GIZMO_DEMO_TOKEN' : 'GIZMO_APP_TOKEN';
+  return name === 'APP' ? 'GIZMO_APP_TOKEN' : '';
 }
 
 // Cache en memoria del archivo de tokens.
@@ -126,7 +130,7 @@ export function applyToEnv() {
 /**
  * Estado de configuración por entorno. Devuelve SOLO booleanos (nunca los
  * valores): `true` si hay un token en la variable externa o en el store local.
- * @returns {{DEMO:boolean, APP:boolean}}
+ * @returns {{APP:boolean}}
  */
 export function tokenStatus() {
   const status = {};

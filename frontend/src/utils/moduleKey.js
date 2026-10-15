@@ -9,7 +9,7 @@
  *
  * El panel Módulos la usa para tratar como "el mismo módulo" a la entrada de
  * "con tareas", a la de "sin tareas" y al proyecto ya cargado, y así bloquear
- * duplicados entre apartados y entre entornos (DEMO/APP).
+ * duplicados entre apartados y entre entornos.
  */
 
 /**

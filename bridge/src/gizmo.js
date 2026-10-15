@@ -1,15 +1,18 @@
 /**
  * gizmo.js
  * ---------------------------------------------------------------------------
- * Responsabilidad: resolver, en tiempo de ejecución, los dos entornos de
- * Acme (DEMO y APP) definidos en el agente Gizmo, consultar sus tareas
- * pendientes y devolver un resumen agregado por entorno y por módulo.
+ * Responsabilidad: resolver, en tiempo de ejecución, el entorno de Acme
+ * (APP) definido en el agente Gizmo, consultar sus tareas pendientes y devolver
+ * un resumen agregado por módulo.
  *
  * IMPORTANTE (seguridad): las URLs (incluyen correos personales) y los tokens
  * NUNCA se escriben en este archivo ni se imprimen en logs. Las URLs se leen en
  * runtime del archivo del agente Gizmo del repo (`agents/gizmo.md`); el token
  * VIVO viene de una variable de entorno o del store local (gitignored). Ya NO
  * hay token por defecto commiteado en el archivo del agente.
+ *
+ * La instancia de DEMO (desarrollo) se RETIRÓ: Acme dejó de recibir tareas
+ * ahí. Queda un solo entorno, `APP`.
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -38,28 +41,48 @@ function resolveAgentFile() {
 }
 
 /**
- * Resuelve el token efectivo de un entorno con la cadena de prioridad
+ * Resuelve el token efectivo del entorno con la cadena de prioridad
  * `env -> store` (ya NO hay token por defecto en el archivo del agente):
  *   1. la variable de entorno (override externo o valor inyectado por el store);
  *   2. el token del store local (gitignored);
  *   3. `null` si no hay ninguno (el entorno se reportará como configuración
  *      incompleta).
  *
- * @param {'DEMO'|'APP'} name
+ * @param {string} name
  * @returns {string|null}
  */
 export function resolveToken(name) {
-  const fromEnv = name === 'DEMO' ? process.env.GIZMO_DEMO_TOKEN : process.env.GIZMO_APP_TOKEN;
-  return fromEnv || getStoredToken(name) || null;
+  if (name !== 'APP') {
+    return null;
+  }
+  return process.env.GIZMO_APP_TOKEN || getStoredToken(name) || null;
 }
 
 /**
- * Resuelve la configuración de los dos entornos leyendo el archivo del agente.
+ * Extrae las URLs de TAREAS del archivo del agente (van entre backticks y
+ * contienen `my_tasks`).
  *
- * Devuelve un array de descriptores `{ name, url, token }` en orden DEMO, APP.
- * Si el archivo no se puede leer o le faltan datos, el entorno correspondiente
- * queda con `url`/`token` en `null` y se resolverá como error más adelante; la
- * llamada completa NO se descarta.
+ * El `https?://` del comienzo NO es decorativo: sin él, el regex atraviesa los
+ * cercos de código ``` del propio archivo del agente y captura el bloque entero
+ * (que también contiene `my_tasks`), convirtiendo UNA URL real en dos. Está
+ * cubierto por el GUARD de `scripts/gizmo-tasks.test.js`.
+ *
+ * @param {string} raw contenido del archivo del agente
+ * @returns {string[]}
+ */
+export function extractTaskUrls(raw) {
+  return [...String(raw || '').matchAll(/`(https?:\/\/[^`]*my_tasks[^`]*)`/g)].map(
+    (match) => match[1]
+  );
+}
+
+/**
+ * Resuelve la configuración del entorno leyendo el archivo del agente.
+ *
+ * Devuelve un array de descriptores `{ name, url, token }` con UN solo elemento
+ * (`APP`). Si el archivo no se puede leer o le falta la URL, el entorno queda con
+ * `url` en `null` y se resolverá como error más adelante; la llamada completa NO
+ * se descarta.
  */
 async function resolveEnvironments() {
   const agentFile = resolveAgentFile();
@@ -68,25 +91,27 @@ async function resolveEnvironments() {
   try {
     raw = await fs.readFile(agentFile, 'utf8');
   } catch {
-    // Best-effort: si no se puede leer, seguimos con URLs/tokens nulos y cada
+    // Best-effort: si no se puede leer, seguimos con URL/token nulos y el
     // entorno se reportará como error sin tirar toda la consulta.
     raw = '';
   }
 
-  // URLs de tareas entre backticks que contengan `my_tasks` (la primera es
-  // DEMO y la segunda APP, según el orden del archivo). Los tokens ya NO se
-  // parsean del archivo: vienen del entorno o del store.
-  const urls = [...raw.matchAll(/`([^`]*my_tasks[^`]*)`/g)].map((match) => match[1]);
+  // Los tokens NO se parsean del archivo: vienen del entorno o del store.
+  const urls = extractTaskUrls(raw);
+
+  // FAIL CLOSED: solo aceptamos EXACTAMENTE una URL.
+  //
+  // Antes había dos y se elegían por POSICIÓN (`urls[0]` = DEMO, `urls[1]` = APP).
+  // Con una sola instancia en el sistema, quedarse con `urls[0]` cuando el archivo
+  // todavía declara dos significaría mandar el token de APP a la URL de
+  // DESARROLLO: una credencial enrutada al host equivocado, en silencio. Preferimos
+  // reportar "Configuración incompleta" antes que adivinar.
+  const url = urls.length === 1 ? urls[0] : null;
 
   return [
     {
-      name: 'DEMO',
-      url: urls[0] || null,
-      token: resolveToken('DEMO')
-    },
-    {
       name: 'APP',
-      url: urls[1] || null,
+      url,
       token: resolveToken('APP')
     }
   ];
@@ -229,13 +254,13 @@ async function fetchEnvironment(environment) {
  * La URL se resuelve del archivo del agente; el token nuevo se usa solo para
  * esta llamada. Nunca lanza ni expone el token.
  *
- * @param {string} environmentName 'DEMO' o 'APP'
+ * @param {string} environmentName 'APP'
  * @param {string} token token candidato
  * @returns {Promise<{ok:true}|{ok:false, error:string}>}
  */
 export async function validateToken(environmentName, token) {
   const name = typeof environmentName === 'string' ? environmentName.trim().toUpperCase() : '';
-  if (name !== 'DEMO' && name !== 'APP') {
+  if (name !== 'APP') {
     return { ok: false, error: `Entorno no válido: ${environmentName ?? ''}` };
   }
   const candidate = typeof token === 'string' ? token.trim() : '';
