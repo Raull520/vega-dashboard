@@ -2,14 +2,19 @@
  * clipboardNotes.js
  * ---------------------------------------------------------------------------
  * Responsabilidad: la lógica PURA del bloc de notas del panel Portapapeles
- * (`ClipboardPanel.vue`). Una nota es `{ id, number, text, createdAt }` y la
- * lista se guarda en `localStorage` bajo `vega:clipboardNotes`, así el contenido
- * sobrevive a cerrar el panel, recargar la página y cerrar la app.
+ * (`ClipboardPanel.vue`). Una nota es `{ id, number, name, text, createdAt }` y
+ * la lista se guarda en `localStorage` bajo `vega:clipboardNotes`, así el
+ * contenido sobrevive a cerrar el panel, recargar la página y cerrar la app.
  *
  * `number` es el NÚMERO de la nota (`#1`, `#2`, …) y se guarda con ella: es un
  * identificador estable, no una posición. Si borrás `#2`, las otras conservan su
  * número y la próxima nota nueva sigue la cuenta desde el mayor (`#4`), sin
- * pisar el nombre de nadie.
+ * pisar el número de nadie. NO es editable: lo asigna `nextNoteNumber`.
+ *
+ * `name` es el NOMBRE PROPIO que el usuario le pone a la nota ("Respuesta CRM",
+ * "Comando deploy"). Es opcional: vacío significa "sin nombre" y el panel muestra
+ * solo el `#N`. Acompaña al número, no lo reemplaza, así el identificador estable
+ * y la numeración automática siguen intactos. Lo edita `renameNote`.
  *
  * Vive aparte del componente por dos motivos:
  *  1. es lógica sin DOM ni Vue, así se puede testear con `node` (ver
@@ -26,10 +31,31 @@ export const NOTES_STORAGE_KEY = 'vega:clipboardNotes';
 // Tope de notas guardadas: al llegar, la más vieja se descarta. Acota el tamaño
 // del localStorage (que ronda los 5 MB) sin sorpresas.
 export const MAX_NOTES = 200;
+// Tope del NOMBRE propio de una nota. Es una etiqueta de encabezado, no un
+// párrafo: acota el ancho del header y lo que se guarda.
+export const MAX_NOTE_NAME = 60;
 
 /** ¿Es un nombre de nota usable? Entero positivo (1, 2, 3, …). */
 function isValidNumber(value) {
   return Number.isInteger(value) && value > 0;
+}
+
+/**
+ * Sanea el NOMBRE propio de una nota. El encabezado es de UNA línea, así que
+ * cualquier salto de línea o corrida de espacios se colapsa a un espacio simple;
+ * después se recortan los extremos y se acota a `MAX_NOTE_NAME`.
+ *
+ * Un resultado vacío es válido y significa "sin nombre": el panel muestra solo el
+ * `#N`. Nada de acá lanza (recibe `undefined` sin problema).
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function sanitizeNoteName(value) {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_NOTE_NAME);
 }
 
 /**
@@ -45,12 +71,12 @@ export function makeNoteId(now = Date.now()) {
  * JSON con indentación, la indentación es parte de lo que quiso guardar.
  */
 export function makeNote(text, now = Date.now(), id = makeNoteId(now), number = 1) {
-  return { id, number, text: String(text ?? ''), createdAt: now };
+  return { id, number, name: '', text: String(text ?? ''), createdAt: now };
 }
 
 /**
- * El nombre que le toca a la próxima nota: el mayor guardado + 1 (así nunca
- * repite un nombre vivo), o `1` si todavía no hay ninguna numerada.
+ * El NÚMERO que le toca a la próxima nota: el mayor guardado + 1 (así nunca
+ * repite un número vivo), o `1` si todavía no hay ninguna numerada.
  */
 export function nextNoteNumber(notes) {
   let max = 0;
@@ -65,14 +91,14 @@ export function nextNoteNumber(notes) {
 
 /**
  * Sanea lo leído de `localStorage`: descarta lo que no sea un array de notas con
- * texto útil, completa el id/fecha/nombre faltantes y acota la cantidad a
+ * texto útil, completa el id/fecha/número/name faltantes y acota la cantidad a
  * `MAX_NOTES`. Es la única puerta de entrada de datos externos, por eso es
  * defensiva.
  *
- * Los nombres faltantes (notas guardadas antes de que existieran, o un storage
+ * Los NÚMEROS faltantes (notas guardadas antes de que existieran, o un storage
  * tocado a mano) se completan RECORRIENDO DESDE EL FINAL, porque la lista viene
- * de más nueva a más vieja: así la nota más vieja recibe el número más bajo y el
- * nombre acompaña el orden de creación.
+ * de más nueva a más vieja: así la nota más vieja recibe el número más bajo y la
+ * numeración acompaña el orden de creación.
  */
 export function sanitizeNotes(raw) {
   if (!Array.isArray(raw)) {
@@ -93,6 +119,9 @@ export function sanitizeNotes(raw) {
     clean.push({
       id: hasId ? String(entry.id) : makeNoteId(createdAt),
       number: isValidNumber(entry.number) ? entry.number : null,
+      // Las notas guardadas antes de que existiera el nombre llegan sin el campo:
+      // se completan con '' (sin nombre), no se descartan.
+      name: sanitizeNoteName(entry.name),
       text: entry.text,
       createdAt
     });
@@ -118,8 +147,8 @@ export function sanitizeNotes(raw) {
 
 /**
  * Devuelve la lista con una nota nueva al FRENTE (lo más reciente primero), con
- * su nombre asignado y recortada al tope. Un texto vacío o de solo espacios no
- * agrega nada.
+ * su número asignado, sin nombre propio y recortada al tope. Un texto vacío o de
+ * solo espacios no agrega nada.
  */
 export function addNote(notes, text, now = Date.now(), id = makeNoteId(now)) {
   if (typeof text !== 'string' || text.trim() === '') {
@@ -131,6 +160,24 @@ export function addNote(notes, text, now = Date.now(), id = makeNoteId(now)) {
 /** Devuelve la lista sin la nota del id pedido (id inexistente = lista igual). */
 export function removeNote(notes, id) {
   return notes.filter((note) => note.id !== id);
+}
+
+/**
+ * Le pone (o le saca) el NOMBRE propio a una nota. Devuelve una lista NUEVA: no
+ * muta la original, así el panel puede guardarla y seguir con su reactividad.
+ *
+ * El `number` NO se toca: sigue siendo el identificador estable. Un nombre vacío
+ * (o de solo espacios) deja la nota SIN nombre, y el panel vuelve a mostrar solo
+ * el `#N`. Un id que no existe devuelve la lista igual.
+ *
+ * @param {Array<object>} notes
+ * @param {string} id
+ * @param {string} name
+ * @returns {Array<object>}
+ */
+export function renameNote(notes, id, name) {
+  const clean = sanitizeNoteName(name);
+  return (notes || []).map((note) => (note.id === id ? { ...note, name: clean } : note));
 }
 
 /** `localStorage` si está disponible; `null` si no (Node, modo privado, etc.). */
@@ -185,12 +232,15 @@ export function persistNotes(notes, storage = defaultStorage()) {
 export default {
   NOTES_STORAGE_KEY,
   MAX_NOTES,
+  MAX_NOTE_NAME,
   makeNote,
   makeNoteId,
+  sanitizeNoteName,
   nextNoteNumber,
   sanitizeNotes,
   addNote,
   removeNote,
+  renameNote,
   loadNotes,
   persistNotes
 };

@@ -14,6 +14,8 @@
  *  9. Round-trip: lo persistido se vuelve a leer igual.
  * 10. Cada nota lleva su NÚMERO (`#1`, `#2`, …): se asigna al crearla, es
  *     estable ante borrados y NO se renumera.
+ * 11. El NOMBRE propio: se sanea, se edita con `renameNote`, se puede dejar
+ *     vacío, y NO altera el número.
  *
  * Uso: `node scripts/clipboard-notes.test.js` (o `npm run test:clipboard-notes`)
  */
@@ -21,6 +23,7 @@ import assert from 'node:assert/strict';
 
 import {
   MAX_NOTES,
+  MAX_NOTE_NAME,
   NOTES_STORAGE_KEY,
   addNote,
   loadNotes,
@@ -28,6 +31,8 @@ import {
   nextNoteNumber,
   persistNotes,
   removeNote,
+  renameNote,
+  sanitizeNoteName,
   sanitizeNotes
 } from '../src/utils/clipboardNotes.js';
 
@@ -166,7 +171,7 @@ step('addNote: numera cada nota por su orden de creación (#1, #2, …)', () => 
   assert.equal(notes[0].text, 'tercera');
 });
 
-step('removeNote: NO renumera las que quedan (el nombre de la nota es estable)', () => {
+step('removeNote: NO renumera las que quedan (el #N de la nota es estable)', () => {
   let notes = [];
   notes = addNote(notes, 'uno', 1, 'a');
   notes = addNote(notes, 'dos', 2, 'b');
@@ -193,7 +198,7 @@ step('sanitizeNotes: numera las notas viejas por orden de creación', () => {
   );
 });
 
-step('sanitizeNotes: respeta los nombres ya guardados', () => {
+step('sanitizeNotes: respeta los números ya guardados', () => {
   const clean = sanitizeNotes([
     { id: 'c', text: 'tercera', createdAt: 3, number: 3 },
     { id: 'b', text: 'segunda', createdAt: 2, number: 2 },
@@ -205,7 +210,7 @@ step('sanitizeNotes: respeta los nombres ya guardados', () => {
   );
 });
 
-step('sanitizeNotes: suma los que faltan a partir del mayor guardado', () => {
+step('sanitizeNotes: suma los números que faltan a partir del mayor guardado', () => {
   const clean = sanitizeNotes([
     { id: 'b', text: 'nueva sin nombre', createdAt: 3 },
     { id: 'a', text: 'vieja con nombre', createdAt: 1, number: 7 }
@@ -272,6 +277,90 @@ step('round-trip: lo persistido se vuelve a leer igual', () => {
   );
   assert.equal(persistNotes(notes, storage).ok, true);
   assert.deepEqual(loadNotes(storage), notes);
+});
+
+// --- NOMBRE propio de la nota ---------------------------------------------
+step('makeNote: una nota nueva nace SIN nombre', () => {
+  assert.equal(makeNote('hola').name, '');
+});
+
+step('sanitizeNoteName: recorta, colapsa a una línea y acota el largo', () => {
+  assert.equal(sanitizeNoteName('  Respuesta CRM  '), 'Respuesta CRM');
+  assert.equal(sanitizeNoteName('linea1\nlinea2'), 'linea1 linea2');
+  assert.equal(sanitizeNoteName('muchos     espacios'), 'muchos espacios');
+  assert.equal(sanitizeNoteName(''), '');
+  assert.equal(sanitizeNoteName(undefined), '');
+  assert.equal(sanitizeNoteName(null), '');
+  assert.equal(sanitizeNoteName(42), '42');
+  assert.equal(sanitizeNoteName('x'.repeat(200)).length, MAX_NOTE_NAME);
+});
+
+step('sanitizeNotes: completa el nombre faltante sin descartar la nota', () => {
+  // Notas guardadas ANTES de que existiera el nombre.
+  const notes = sanitizeNotes([{ id: 'a', number: 1, text: 'vieja', createdAt: 10 }]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].name, '');
+  assert.equal(notes[0].text, 'vieja');
+});
+
+step('sanitizeNotes: sanea el nombre que viene del storage', () => {
+  const notes = sanitizeNotes([{ id: 'a', number: 1, text: 'x', name: '  Mi   nota ', createdAt: 10 }]);
+  assert.equal(notes[0].name, 'Mi nota');
+});
+
+step('renameNote: pone el nombre y NO toca el número', () => {
+  const notes = [makeNote('texto', 10, 'a', 7)];
+  const next = renameNote(notes, 'a', '  Comando deploy  ');
+  assert.equal(next[0].name, 'Comando deploy');
+  assert.equal(next[0].number, 7, 'el #N sigue intacto');
+  assert.equal(next[0].text, 'texto');
+});
+
+step('renameNote: no muta la lista original (devuelve una nueva)', () => {
+  const notes = [makeNote('texto', 10, 'a', 1)];
+  renameNote(notes, 'a', 'Nombre');
+  assert.equal(notes[0].name, '', 'la nota original no cambió');
+});
+
+step('renameNote: un nombre vacío deja la nota SIN nombre', () => {
+  const notes = [makeNote('texto', 10, 'a', 1)];
+  const named = renameNote(notes, 'a', 'Algo');
+  assert.equal(renameNote(named, 'a', '   ')[0].name, '');
+});
+
+step('renameNote: un id desconocido devuelve la lista igual', () => {
+  const notes = [makeNote('texto', 10, 'a', 1)];
+  const next = renameNote(notes, 'no-existe', 'Nombre');
+  assert.equal(next.length, 1);
+  assert.equal(next[0].name, '');
+});
+
+step('renameNote: solo cambia la nota pedida', () => {
+  const notes = [makeNote('uno', 10, 'a', 1), makeNote('dos', 20, 'b', 2)];
+  const next = renameNote(notes, 'b', 'La segunda');
+  assert.equal(next[0].name, '');
+  assert.equal(next[1].name, 'La segunda');
+});
+
+step('renameNote: lista vacía o inválida no lanza', () => {
+  assert.deepEqual(renameNote([], 'a', 'x'), []);
+  assert.deepEqual(renameNote(null, 'a', 'x'), []);
+});
+
+step('round-trip: el nombre sobrevive a guardar y volver a leer', () => {
+  const storage = fakeStorage();
+  const notes = renameNote([makeNote('texto', 10, 'a', 3)], 'a', 'Sobrevive');
+  assert.equal(persistNotes(notes, storage).ok, true);
+  const loaded = loadNotes(storage);
+  assert.equal(loaded[0].name, 'Sobrevive');
+  assert.equal(loaded[0].number, 3);
+});
+
+step('renombrar NO renumera: el #N de las demás queda igual', () => {
+  const notes = [makeNote('uno', 10, 'a', 1), makeNote('dos', 20, 'b', 2)];
+  const next = renameNote(notes, 'a', 'Primera');
+  assert.deepEqual(next.map((note) => note.number), [1, 2]);
+  assert.equal(nextNoteNumber(next), 3, 'el próximo número sigue la cuenta del mayor');
 });
 
 console.log(`\nresult: ${failed === 0 ? 'PASS' : 'FAIL'} (${passed} passed, ${failed} failed)`);

@@ -3,18 +3,19 @@
  * GizmoTaskPicker.vue
  * ---------------------------------------------------------------------------
  * Responsabilidad: mostrar, DENTRO del panel "Módulos", las tareas pendientes
- * de Gizmo SEPARADAS POR ENTORNO (DEMO y APP). Un mismo nombre de módulo puede
- * existir en ambos entornos y se muestra como una entrada distinta en cada uno.
+ * de Gizmo agrupadas POR ENTORNO. Hoy hay uno solo (`APP`): Acme dejó de
+ * recibir tareas en DEMO y esa instancia se retiró del sistema. El componente
+ * sigue recorriendo `environments` en vez de asumir uno, así el día que haya otro
+ * no hay que reescribirlo.
  *
  * Por módulo se lista una tabla compacta de sus tareas con el número (#id), el
  * estado, el correo de quien la creó y la fecha estimada. El usuario selecciona
  * módulos y, con "Trabajar (N)", el componente emite `work` con los NOMBRES
- * elegidos (deduplicados entre entornos); el padre (App) los manda al bridge.
+ * elegidos; el padre (App) los manda al bridge.
  *
  * BLOQUEO DE DUPLICADOS: un módulo ya cargado en la grilla, o ya elegido en el
- * OTRO apartado ("sin tareas"), o elegido en el OTRO entorno, se muestra
- * deshabilitado. La clave de identidad es el nombre normalizado, así DEMO y APP
- * comparten selección y un mismo módulo no se puede elegir dos veces.
+ * OTRO apartado ("sin tareas"), se muestra deshabilitado. La clave de identidad
+ * es el nombre normalizado, así un mismo módulo no se puede elegir dos veces.
  *
  * El componente NO conoce el bridge: recibe una función `fetchTasks` que le
  * devuelve el resumen de tareas (misma fuente que la insignia del botón de
@@ -70,10 +71,93 @@ const data = ref(null);
 const loading = ref(false);
 const error = ref('');
 // Módulos elegidos: clave normalizada -> { name, env }. La clave es el nombre
-// normalizado, así un mismo módulo NO se puede elegir dos veces (ni bajo DEMO y
-// APP a la vez). Guardamos el entorno para mostrar la copia duplicada como
-// bloqueada en vez de seleccionada.
+// normalizado, así un mismo módulo NO se puede elegir dos veces. Guardamos el
+// entorno para poder mostrar de dónde salió cada selección.
 const selectedByKey = ref(new Map());
+
+// Módulos DESPLEGADOS por el usuario, por clave `ENTORNO|modulo-normalizado`.
+//
+// Por defecto los módulos arrancan COMPRIMIDOS: el panel abre compacto (nombre,
+// cantidad y marca de prueba fallida) y se despliega lo que hace falta. El estado
+// persiste en localStorage porque el panel se DESMONTA al cerrarlo (`v-if` en
+// App.vue): con estado solo en memoria, desplegar se perdería en cada cierre.
+const OPEN_STORAGE_KEY = 'vega:openModules';
+// Clave de la versión anterior de esta misma función, con la semántica AL REVÉS
+// (guardaba los comprimidos). Se borra al leer para no dejar basura en el storage.
+const LEGACY_COLLAPSED_KEY = 'vega:collapsedModules';
+
+/** Lee los módulos desplegados guardados. Nunca lanza. */
+function readOpen() {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) {
+      return new Set();
+    }
+    storage.removeItem(LEGACY_COLLAPSED_KEY);
+    const raw = storage.getItem(OPEN_STORAGE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(list) ? list.filter((value) => typeof value === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+const openModules = ref(readOpen());
+
+/** Guarda los módulos desplegados. Si el storage no da, el acordeón sigue andando. */
+function persistOpen() {
+  try {
+    globalThis.localStorage?.setItem(OPEN_STORAGE_KEY, JSON.stringify([...openModules.value]));
+  } catch {
+    // Sin storage: se pierde la preferencia, pero la UI no se rompe.
+  }
+}
+
+/** Clave de la fila de un módulo (el entorno entra: dos entornos no se pisan). */
+function moduleRowKey(envName, moduleName) {
+  return `${envName}|${normalizeModuleKey(moduleName)}`;
+}
+
+/** ¿La tabla de este módulo está desplegada? */
+function isModuleOpen(envName, moduleName) {
+  return openModules.value.has(moduleRowKey(envName, moduleName));
+}
+
+/** Despliega o comprime la tabla de tareas de un módulo. */
+function toggleModuleOpen(envName, moduleName) {
+  const key = moduleRowKey(envName, moduleName);
+  const next = new Set(openModules.value);
+  if (next.has(key)) {
+    next.delete(key);
+  } else {
+    next.add(key);
+  }
+  openModules.value = next;
+  persistOpen();
+}
+
+/** ¿Están desplegados TODOS los módulos de este entorno? */
+function allModulesOpen(env) {
+  const modules = Array.isArray(env?.modules) ? env.modules : [];
+  return modules.length > 0 && modules.every((mod) => isModuleOpen(env.name, mod.name));
+}
+
+/** Despliega o comprime de una sola vez TODOS los módulos de un entorno. */
+function toggleAllModules(env) {
+  const modules = Array.isArray(env?.modules) ? env.modules : [];
+  const openThemAll = !allModulesOpen(env);
+  const next = new Set(openModules.value);
+  for (const mod of modules) {
+    const key = moduleRowKey(env.name, mod.name);
+    if (openThemAll) {
+      next.add(key);
+    } else {
+      next.delete(key);
+    }
+  }
+  openModules.value = next;
+  persistOpen();
+}
 
 // Claves bloqueadas: ya cargadas en la grilla o elegidas en el otro apartado.
 const loadedKeySet = computed(() => new Set(props.loadedKeys));
@@ -81,10 +165,9 @@ const blockedKeySet = computed(() => new Set(props.blockedKeys));
 
 /**
  * Entornos con tareas listos para mostrar. Solo incluimos entornos `ok` con
- * módulos y normalizamos los números. No deduplicamos módulos entre entornos:
- * el mismo nombre puede aparecer una vez bajo DEMO y otra vez bajo APP, pero
- * cada fila calcula si está seleccionada en SU entorno, bloqueada por la grilla
- * o bloqueada por una selección en el otro entorno.
+ * módulos y normalizamos los números. No deduplicamos módulos entre entornos,
+ * pero cada fila calcula si está seleccionada en SU entorno, bloqueada por la
+ * grilla o bloqueada por una selección en otro entorno.
  */
 const environments = computed(() => {
   const list = Array.isArray(data.value?.environments) ? data.value.environments : [];
@@ -348,7 +431,7 @@ onMounted(refresh);
         No hay módulos con tareas pendientes.
       </p>
 
-      <!-- Una sección por entorno (DEMO | APP). En pantallas anchas van en dos
+      <!-- Una sección por entorno (hoy solo APP). En pantallas anchas van en dos
            columnas; si no, se apilan. El panel padre scrollea si hay mucho. -->
       <!-- Los entornos se muestran en fila SOLO si ambos traen contenido. Si uno
            falló o no tiene tareas, el que queda ocupa todo el ancho (sin hueco). -->
@@ -369,6 +452,22 @@ onMounted(refresh);
               {{ env.name }}
             </span>
             <span class="flex items-center gap-1.5 text-[10px] text-mid">
+              <button
+                type="button"
+                class="shrink-0 rounded px-1.5 py-0.5 font-semibold text-steel transition hover:bg-ice hover:text-navy"
+                :title="
+                  allModulesOpen(env)
+                    ? 'Comprimir todos los módulos'
+                    : `Expandir los ${env.modules.length} módulos`
+                "
+                @click="toggleAllModules(env)"
+              >
+                <i
+                  class="fa-solid mr-1"
+                  :class="allModulesOpen(env) ? 'fa-angles-up' : 'fa-angles-down'"
+                  aria-hidden="true"
+                ></i>{{ allModulesOpen(env) ? 'Comprimir todo' : 'Expandir todo' }}
+              </button>
               <span class="rounded-full bg-ice px-1.5 py-0.5" :title="`${env.count} tareas pendientes`">
                 {{ env.count }}
               </span>
@@ -386,46 +485,70 @@ onMounted(refresh);
           <div class="divide-y divide-sky/40">
             <!-- Módulo: fila seleccionable + tabla de sus tareas. -->
             <div v-for="mod in env.modules" :key="`${env.name}-${mod.name}`" class="p-2">
-              <button
-                type="button"
-                class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left transition"
-                :class="
-                  mod.isSelected
-                    ? 'bg-navy text-white'
-                    : mod.isBlocked
-                      ? 'cursor-not-allowed text-sky'
-                      : 'text-night hover:bg-ice'
-                "
-                :disabled="mod.isBlocked"
-                :title="mod.reason || `${mod.name} · ${mod.count} tareas`"
-                :aria-pressed="mod.isSelected"
-                @click="toggle(env.name, mod.name)"
-              >
-                <i
-                  class="fa-solid"
-                  :class="mod.isSelected ? 'fa-square-check' : mod.isBlocked ? 'fa-lock' : 'fa-square'"
-                  aria-hidden="true"
-                ></i>
-                <span class="min-w-0 flex-1 truncate text-[11px] font-semibold">{{ mod.name }}</span>
-                <span
-                  class="rounded-full px-1.5 text-[10px]"
-                  :class="mod.isSelected ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
+              <!-- El caret va APARTE de la fila: la fila ya es un botón de
+                   selección y un <button> dentro de otro no es HTML válido. -->
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  class="shrink-0 rounded p-0.5 text-sky transition hover:bg-ice hover:text-navy"
+                  :aria-expanded="isModuleOpen(env.name, mod.name)"
+                  :aria-label="`${isModuleOpen(env.name, mod.name) ? 'Comprimir' : 'Expandir'} ${mod.name}`"
+                  :title="
+                    isModuleOpen(env.name, mod.name)
+                      ? `Comprimir ${mod.name}`
+                      : `Expandir ${mod.name} (${mod.count} tareas)`
+                  "
+                  @click="toggleModuleOpen(env.name, mod.name)"
                 >
-                  {{ mod.count }}
-                </span>
-                <span
-                  v-if="mod.failedTesting > 0"
-                  class="flex items-center gap-1 text-[10px]"
-                  :class="mod.isSelected ? 'text-white' : 'text-red-700'"
-                  :title="`${mod.failedTesting} en prueba fallida`"
+                  <i
+                    class="fa-solid text-[9px]"
+                    :class="isModuleOpen(env.name, mod.name) ? 'fa-chevron-down' : 'fa-chevron-right'"
+                    aria-hidden="true"
+                  ></i>
+                </button>
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left transition"
+                  :class="
+                    mod.isSelected
+                      ? 'bg-navy text-white'
+                      : mod.isBlocked
+                        ? 'cursor-not-allowed text-sky'
+                        : 'text-night hover:bg-ice'
+                  "
+                  :disabled="mod.isBlocked"
+                  :title="mod.reason || `${mod.name} · ${mod.count} tareas`"
+                  :aria-pressed="mod.isSelected"
+                  @click="toggle(env.name, mod.name)"
                 >
-                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                  {{ mod.failedTesting }}
-                </span>
-              </button>
+                  <i
+                    class="fa-solid"
+                    :class="mod.isSelected ? 'fa-square-check' : mod.isBlocked ? 'fa-lock' : 'fa-square'"
+                    aria-hidden="true"
+                  ></i>
+                  <span class="min-w-0 flex-1 truncate text-[11px] font-semibold">{{ mod.name }}</span>
+                  <span
+                    class="rounded-full px-1.5 text-[10px]"
+                    :class="mod.isSelected ? 'bg-white/20 text-white' : 'bg-ice/70 text-mid'"
+                  >
+                    {{ mod.count }}
+                  </span>
+                  <span
+                    v-if="mod.failedTesting > 0"
+                    class="flex items-center gap-1 text-[10px]"
+                    :class="mod.isSelected ? 'text-white' : 'text-red-700'"
+                    :title="`${mod.failedTesting} en prueba fallida`"
+                  >
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    {{ mod.failedTesting }}
+                  </span>
+                </button>
+              </div>
 
-              <!-- Tabla compacta de tareas: id, estado, tipo, creador, creada y entrega. -->
-              <div class="mt-1 overflow-x-auto">
+              <!-- Tabla compacta de tareas: id, estado, tipo, creador, creada y entrega.
+                   Con `v-if` las tablas comprimidas NO se renderizan: con varios
+                   módulos de 20 tareas eso es la diferencia entre scrollear y no. -->
+              <div v-if="isModuleOpen(env.name, mod.name)" class="mt-1 overflow-x-auto">
                 <table class="w-full min-w-[520px] table-fixed border-collapse text-[10px]">
                   <thead>
                     <tr class="text-left text-sky">

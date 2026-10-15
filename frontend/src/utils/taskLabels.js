@@ -16,7 +16,8 @@ const STATUS_LABELS = {
 // Tipo de incidencia -> etiqueta visible.
 const TYPE_LABELS = {
   BUG: 'Error',
-  NEW: 'Nuevo'
+  NEW: 'Nuevo',
+  IMPROVEMENT: 'Mejora'
 };
 
 /** Etiqueta en español de un estado (cae al valor crudo si es desconocido). */

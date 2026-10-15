@@ -9,15 +9,27 @@
  * Las notas viven en `localStorage` (`vega:clipboardNotes`) a través de
  * `utils/clipboardNotes.js`, así el contenido se conserva al cerrar el panel,
  * recargar la página y cerrar la app. El componente es sólo la UI: la lógica
- * (sanear, agregar, borrar, leer y guardar) está en ese módulo puro y testeado.
+ * (sanear, agregar, renombrar, borrar, leer y guardar) está en ese módulo puro y
+ * testeado.
+ *
+ * Cada nota tiene un `#N` (identificador estable, NO editable) y un NOMBRE propio
+ * opcional que sí se edita acá: se hace click sobre el nombre (o sobre el
+ * "Ponerle nombre") y se escribe en el lugar. Enter guarda, Escape cancela.
  *
  * Dos formas de crear una nota:
  *  1. Escribir o pegar en el compositor de arriba y presionar Agregar (Ctrl+Enter).
  *  2. Pegar en CUALQUIER parte del panel: el texto se convierte en una nota al
  *     instante, sin pasar por el compositor.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { addNote, loadNotes, persistNotes, removeNote } from '../utils/clipboardNotes.js';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import {
+  MAX_NOTE_NAME,
+  addNote,
+  loadNotes,
+  persistNotes,
+  removeNote,
+  renameNote
+} from '../utils/clipboardNotes.js';
 
 // Cuántos caracteres se muestran de una nota antes de ofrecer "Ver todo". Un
 // JSON de varios MB en un <pre> congelaría el render, y acá se puede pegar eso.
@@ -31,6 +43,17 @@ const saveError = ref('');
 const copiedId = ref('');
 // Notas desplegadas ("Ver todo"); efímero, no se persiste.
 const expanded = ref(new Set());
+// Nota cuyo NOMBRE se está editando (id) y el borrador del nombre. Efímero.
+const editingId = ref('');
+const nameDraft = ref('');
+// Input de nombre montado. Es una variable simple y NO un `ref`: con `ref` de
+// string dentro de un v-for Vue devuelve un array, y acá solo hay uno a la vez.
+let nameInputEl = null;
+
+/** La asigna el `ref` del input de nombre cuando el input se monta. */
+function setNameInput(el) {
+  nameInputEl = el;
+}
 
 const canAdd = computed(() => draft.value.trim() !== '');
 
@@ -65,7 +88,55 @@ function addDraft() {
 function remove(note) {
   notes.value = removeNote(notes.value, note.id);
   expanded.value.delete(note.id);
+  if (editingId.value === note.id) {
+    editingId.value = '';
+  }
   save();
+}
+
+/** Abre la edición del NOMBRE de una nota y enfoca el input. */
+function startRename(note) {
+  editingId.value = note.id;
+  nameDraft.value = note.name || '';
+  nextTick(() => {
+    nameInputEl?.focus();
+    nameInputEl?.select();
+  });
+}
+
+/** Cierra la edición sin tocar el nombre guardado (Escape). */
+function cancelRename() {
+  editingId.value = '';
+  nameDraft.value = '';
+}
+
+/**
+ * Guarda el nombre editado. Un nombre vacío deja la nota SIN nombre (el panel
+ * vuelve a mostrar solo el `#N`), así "borrar el nombre" es simplemente borrar el
+ * texto y confirmar. El `#N` no se toca nunca.
+ *
+ * Se comprueba el id para que el `blur` que dispara Vue al desmontar el input
+ * después de un Escape no vuelva a guardar lo que se canceló.
+ */
+function commitRename(id) {
+  if (editingId.value !== id) {
+    return;
+  }
+  notes.value = renameNote(notes.value, id, nameDraft.value);
+  editingId.value = '';
+  nameDraft.value = '';
+  save();
+}
+
+/** Enter guarda; Escape cancela. */
+function onNameKeydown(event, id) {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    commitRename(id);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    cancelRename();
+  }
 }
 
 /** Copia el texto de una nota al portapapeles del sistema (best-effort). */
@@ -223,7 +294,31 @@ onBeforeUnmount(() => {
           class="mb-3 break-inside-avoid rounded-lg border border-sky/50 bg-white p-2"
         >
           <div class="mb-1 flex items-center gap-1.5">
-            <span class="min-w-0 flex-1 truncate text-[11px] font-semibold text-night">#{{ note.number }}</span>
+            <span class="console-font shrink-0 text-[11px] font-semibold text-steel">#{{ note.number }}</span>
+            <!-- Nombre propio: se ve, o se edita en el lugar (Enter guarda,
+                 Escape cancela, borrar el texto lo deja sin nombre). -->
+            <input
+              v-if="editingId === note.id"
+              :ref="setNameInput"
+              v-model="nameDraft"
+              type="text"
+              :maxlength="MAX_NOTE_NAME"
+              placeholder="Nombre de la nota"
+              aria-label="Nombre de la nota"
+              class="min-w-0 flex-1 rounded border border-steel/70 bg-white px-1.5 py-0.5 text-[11px] text-night placeholder:text-sky focus:border-steel focus:outline-none focus:ring-1 focus:ring-steel/50"
+              @keydown="onNameKeydown($event, note.id)"
+              @blur="commitRename(note.id)"
+            />
+            <button
+              v-else
+              type="button"
+              class="min-w-0 flex-1 truncate rounded px-1 py-0.5 text-left text-[11px] transition hover:bg-ice/60"
+              :class="note.name ? 'font-semibold text-night' : 'italic text-sky'"
+              :title="note.name ? 'Editar el nombre de la nota' : 'Ponerle un nombre a la nota'"
+              @click="startRename(note)"
+            >
+              {{ note.name || 'Ponerle nombre' }}
+            </button>
             <span class="shrink-0 text-[10px] text-sky">{{ relativeTime(note.createdAt) }}</span>
             <button
               type="button"
