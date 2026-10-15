@@ -18,6 +18,7 @@
     "test:gizmo-orchestrator": "node scripts/gizmo-orchestrator.test.js",
     "test:gizmo-model": "node scripts/gizmo-model.test.js",
     "test:gizmo-parts": "node scripts/gizmo-parts.test.js",
+    "test:gizmo-task-marker": "node scripts/gizmo-task-marker.test.js",
     "test:services": "node scripts/services.test.js",
     "test:service-apis": "node scripts/service-apis.test.js"
   },

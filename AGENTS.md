@@ -39,7 +39,7 @@ vega-dashboard/
 │  │  ├─ sessions.js            # Lista/exporta/borra sesiones de opencode
 │  │  ├─ models.js              # Catálogo de modelos/variantes (cache de gentle-ai)
 │  │  ├─ moduleModels.js        # Persiste la IA elegida por objetivo (gitignored)
-│  │  ├─ gizmo.js               # Consulta tareas pendientes de Gizmo (DEMO/APP)
+│  │  ├─ gizmo.js               # Consulta tareas pendientes de Gizmo (entorno APP)
 │  │  ├─ gizmoManager.js        # Orquesta los turnos de trabajo/chat del agente Gizmo
 │  │  ├─ gizmoParts.js          # Traduce partes JSONL (reasoning/tool/subagente) a logs
 │  │  ├─ gizmoTokens.js         # Store local del token vivo de Gizmo (gitignored)
@@ -103,7 +103,7 @@ vega-dashboard/
 │        ├─ UntaskedModulesPicker.vue # Apartado "Módulos sin tareas" (escaneo de la ruta base)
 │        ├─ GizmoTaskPicker.vue # Tareas por entorno (tabla): selección de módulos + "Trabajar"
 │        ├─ GizmoTokenModal.vue # Modal para reemplazar el token de un entorno vencido
-│        ├─ TaskManagerPanel.vue # Gestor de tareas: workers de Gizmo en curso
+│        ├─ TaskManagerPanel.vue # Gestor de tareas: tablero Kanban por tarea de Acme
 │        ├─ SubagentsPanel.vue  # Subagentes (delegaciones `task`) en vivo
 │        ├─ ConsumptionPanel.vue # Monitoreo de consumo (modelo, tokens, costo)
 │        ├─ ServicesPanel.vue   # Panel Servicios: explorador y probador de APIs OpenAPI (caja flotante)
@@ -157,6 +157,17 @@ en `localStorage['vega:theme']` (los valores viejos `light`/`dark` migran a
 `blue-light`/`blue-dark`). El panel **Configuración visual** las cambia en vivo.
 El avatar de Gizmo cambia por **modo**: claro `gizmo.png`, oscuro
 `gizmo-invertido.png`.
+
+> **OJO con los tintes.** Las clases **sólidas** de token (`bg-ice`, `text-night`,
+> `border-sky`) emiten `var(--color-*)` y **sí** siguen la paleta activa. Pero las de
+> **opacidad** (`bg-ice/40`, `border-sky/50`) Tailwind las resuelve en BUILD TIME
+> contra el valor estático del tema y las hornea como un hex con alfa: `bg-ice/40`
+> compila a `#c1e8ff66`, el `ice` de la paleta **base**. O sea que **no cambian al
+> cambiar de paleta** (en los temas oscuros se disimula porque hay un override
+> explícito que las fuerza, ver `style.css`). Si un color tiene que seguir la paleta
+> y necesita transparencia, hay que usar el mecanismo de `.vg-tone-*` (capa
+> `::before` + `opacity`), **no** un `bg-x/NN` ni `color-mix()` — este último lo
+> colapsa el minificador y se come la opacidad.
 
 Cada tema es una **paleta COMPLETA** (como un tema de VSCode), no un juego de 6
 tonos: declara su lista `colors` (todos sus colores reales) y un `hero` (su color
@@ -378,7 +389,7 @@ El orden de los satélites lo fija el array `PANELS` de `RadialMenu.vue`:
 | Monitoreo de Consumo (`fa-gauge-high`) | `consumption` | `ConsumptionPanel.vue` | Modelo, variante, tokens y costo por proyecto activo |
 | Servicios (`fa-satellite-dish`) | `services` | `ServicesPanel.vue` | Explorador y probador de APIs Swagger/OpenAPI: lista de rutas, buscador + acordeón por tag, formulario adaptativo desde el spec, **Probar** y visor de respuesta + historial |
 | Portapapeles (`fa-clipboard`) | `clipboard` | `ClipboardPanel.vue` | Bloc de notas con varias notas: escribir o pegar (y copiar/borrar cada una); se guardan en `localStorage` |
-| Gestor de tareas (`fa-list-check`) | `tasks` | `TaskManagerPanel.vue` | Workers de Gizmo en curso (una fila por módulo, con la pregunta y su caja de respuesta) |
+| Gestor de tareas (`fa-list-check`) | `tasks` | `TaskManagerPanel.vue` | Tablero Kanban por **tarea** de Acme (no por módulo): las tarjetas muestran descripción, módulo y estado, y se mueven de a una según el marcador `[[VEGA_TASK]]` |
 | Subagentes (`fa-robot`) | `subagents` | `SubagentsPanel.vue` | Delegaciones `task` en vivo (estado, duración y respuesta) |
 | Configuración visual (`fa-palette`) | `visual` | `VisualSettingsPanel.vue` | Elección de paleta (con buscador por nombre) y modo |
 
@@ -420,7 +431,7 @@ su nombre normalizado (`utils/moduleKey.js`: minúsculas, sin espacios), así
 reconoce a *con tareas* y *sin tareas* como el MISMO módulo. Una app no se puede
 elegir dos veces: si ya tiene un **proyecto abierto** en la grilla, o ya está
 **elegido en el otro apartado**, o ya está **elegido en el otro entorno**
-(DEMO/APP), la fila aparece deshabilitada con un candado.
+(por entorno), la fila aparece deshabilitada con un candado.
 
 **Borradores y limpiar**: el compositor de cada módulo y del chat principal
 guarda su borrador (texto + adjuntos) en `useDrafts.js` (store singleton a nivel
@@ -431,8 +442,11 @@ borra la conversación (y las imágenes mostradas) sin tocar lo no enviado.
 cargados), `vega:selectedModule` (id resaltado), `vega:basePath` (ruta base),
 `vega:theme` (paleta/modo), `vega:gizmoPos` (posición del botón de Gizmo),
 `vega:taskPollMs` (cadencia del sondeo de tareas), `vega:maxLogLines` (tope
-opcional del historial de logs) y `vega:clipboardNotes` (notas del panel
-Portapapeles). `App.vue`
+opcional del historial de logs), `vega:openModules` (módulos del panel Módulos que
+el usuario desplegó) y `vega:clipboardNotes` (notas del panel Portapapeles).
+`vega:collapsedModules` fue la clave de una versión intermedia de esa misma
+función, con la semántica al revés (guardaba los comprimidos): ya no se usa y
+`readOpen()` la **borra** del storage al leer, para no dejar residuo. `App.vue`
 restaura módulos y resaltado al recargar.
 
 ### Panel Portapapeles (bloc de notas)
@@ -449,9 +463,17 @@ comandos sueltos, textos largos) sin perder lo anterior.
   **guardado con la nota**. Es un identificador **estable**, no una posición: si
   tenés `#1`, `#2` y `#3` y borrás la `#2`, las otras conservan su número y la
   próxima nota es la `#4` (la cuenta sigue desde el mayor que quedó), así nunca
-  pisa un nombre vivo. Si borrás **todas** las notas, la numeración arranca de
+  pisa un número vivo. Si borrás **todas** las notas, la numeración arranca de
   nuevo en `#1`. Las notas guardadas antes de que existiera el número se numeran
   solas al leerlas (`sanitizeNotes`), respetando el orden de creación.
+  El `#N` **no es editable**: lo asigna el sistema.
+- **Cada nota puede tener un NOMBRE propio**, opcional, al lado del `#N`: se hace
+  click sobre el nombre (o sobre *Ponerle nombre*) y se escribe **en el lugar**
+  (`Enter` guarda, `Escape` cancela, salir del campo también guarda). Borrar el
+  texto y confirmar deja la nota **sin nombre**. El nombre **acompaña** al número,
+  no lo reemplaza: no afecta la numeración automática ni el identificador estable.
+  Se sanea a **una sola línea** y se acota a **60 caracteres** (`sanitizeNoteName`),
+  y las notas guardadas antes de que existiera se leen con nombre vacío.
 - **Cada nota** se puede **copiar** de vuelta al portapapeles del sistema (con
   confirmación *Copiado*) y **borrar** (icono papelera: el rojo se reserva para
   esa acción destructiva). Las notas van de **más reciente a más vieja**, con un
@@ -461,7 +483,7 @@ comandos sueltos, textos largos) sin perder lo anterior.
   varios MB y un `<pre>` completo congelaría el render.
 - **Persistencia**: todo vive en `localStorage` bajo `vega:clipboardNotes` a
   través de `frontend/src/utils/clipboardNotes.js` (módulo **puro**, sin Vue ni
-  DOM), con la forma `{ id, number, text, createdAt }`, así el contenido
+  DOM), con la forma `{ id, number, name, text, createdAt }`, así el contenido
   **sobrevive a cerrar el panel, recargar la página y cerrar la app**. Se guarda
   sola en cada cambio; no hay botón de guardar. Tope de **200 notas** (al llegar
   se descarta la más vieja) para no inflar el localStorage.
@@ -470,7 +492,7 @@ comandos sueltos, textos largos) sin perder lo anterior.
   silencio (`persistNotes` devuelve `{ ok: false, error }` en vez de lanzar).
 - **Tests**: `npm run test:clipboard-notes` (o `node
   frontend/scripts/clipboard-notes.test.js`) cubre saneo de lo leído, tope de
-  notas, alta/baja, storage roto y cuota llena.
+  notas, alta/baja, renombrado, storage roto y cuota llena.
 
 ### Contrato REST
 
@@ -529,7 +551,7 @@ booleano (hay token en la variable externa o en el store local); **nunca** se
 devuelve el valor del token.
 
 `POST /api/gizmo/tokens` con `{ environment, token }` reemplaza el token de un
-entorno (DEMO/APP). Valida el nombre y que el token no esté vacío, lo **valida
+entorno (hoy solo `APP`). Valida el nombre y que el token no esté vacío, lo **valida
 contra la API de Acme** con `validateToken` y, solo si responde OK, lo
 persiste en `bridge/data/gizmo-tokens.json` (gitignored) y lo inyecta en
 `process.env` con `applyToEnv()`. Devuelve `{ ok: true, environment }` o
@@ -651,7 +673,7 @@ Todos los frames son JSON con la forma `{ type, payload }`.
 | `log`              | `{ projectId, stream, line, ts }`         | Cada línea de salida del proceso         |
 | `process:exit`     | `{ projectId, code, signal }`             | Al terminar una ejecución                |
 | `concurrency:state`| `{ max }`                                 | Al conectar y al cambiar la concurrencia |
-| `gizmo:module`     | `{ projectId, state, sessionId?, question?, summary?, error?, model?, variant?, usage?, queuePosition? }` | Cada cambio de estado de un worker de Gizmo |
+| `gizmo:module`     | `{ projectId, state, sessionId?, question?, summary?, error?, taskId?, taskState?, doneTaskIds?, aborted?, model?, variant?, usage?, queuePosition? }` | Cada cambio de estado de un worker de Gizmo, y cada cambio de **tarea** avisado con `[[VEGA_TASK]]` |
 | `gizmo:targets`    | `{ targets: [{ projectId, cwd, name, kind, hasPackageJson, hasGit }] }` | Al resolver los módulos elegidos; el frontend carga un proyecto por target |
 | `subagent`         | `{ targetId, key, sessionId, description, subagentType, model, status, start, end, output }` | Al ver o actualizar una delegación (tool `task`) de un subagente |
 | `error`            | `{ message }`                             | Ante un mensaje o acción inválida        |
@@ -724,7 +746,7 @@ con la clave `vega:gizmoPos` y se restaura al recargar (acotada a la ventana).
   tema sin recargar. Es solo por modo, no por paleta.
 
 - Sobre el botón se muestra una **insignia** con el **total de tareas
-  pendientes** (suma de DEMO + APP, `PENDING` + `FAILED_TESTING`). Se pinta roja
+  pendientes** (suma de los entornos, `PENDING` + `FAILED_TESTING`). Se pinta roja
   **solo si hay alguna en `FAILED_TESTING`**; si no, `navy` (regla de la paleta:
   el rojo es para el fallo). Con 0 tareas, la insignia no se muestra.
 - El total se refresca con un **sondeo cada 5 minutos** (ajustable con
@@ -733,7 +755,7 @@ con la clave `vega:gizmoPos` y se restaura al recargar (acotada a la ventana).
   `fetchTasks` desde `App.vue` (es `fetchGizmoTasks` de `useBridge.js`).
 - Cuando aparece una **tarea nueva** o **vuelve una devuelta**, sale un **aviso
   efímero estilo globo de cómic** pegado al botón, por ejemplo *"Tarea nueva en
-  DEMO: CRM"* o *"Tarea devuelta en APP: Movilnet-Seller"*. Es **solo estético y
+  APP: CRM"* o *"Tarea devuelta en APP: Movilnet-Seller"*. Es **solo estético y
   no interactivo** (`pointer-events-none`), dura unos **5 segundos** y se va
   solo. El primer sondeo de cada sesión solo fija la **línea base**: no avisa de
   lo que ya existía.
@@ -744,7 +766,7 @@ con la clave `vega:gizmoPos` y se restaura al recargar (acotada a la ventana).
 **Resolución de tokens (env o store, sin default commiteado).** Por entorno, el
 bridge resuelve el token en dos capas, de mayor a menor prioridad:
 
-1. variable de entorno `GIZMO_DEMO_TOKEN` / `GIZMO_APP_TOKEN` (override de ops);
+1. variable de entorno `GIZMO_APP_TOKEN` (override de ops);
 2. store local `bridge/data/gizmo-tokens.json` (**gitignored**): el token vivo,
    que se reemplaza desde la UI.
 
@@ -803,13 +825,25 @@ no usa Gizmo, así que no aparece.
 ### Trabajar tareas (Gizmo en paralelo, elegido desde el chat)
 
 La elección de módulos vive en el panel **Módulos**. Al abrirlo, el frontend
-muestra las tareas pendientes **separadas por entorno** (DEMO y APP): un mismo
-nombre de módulo aparece una vez bajo cada entorno donde tenga tareas. Por módulo
+muestra las tareas pendientes **agrupadas por entorno** (hoy solo `APP`): el mismo
+módulo aparece una vez por cada entorno donde tenga tareas. Por módulo
 se lista una **tabla compacta** con `#id`, el estado (`PENDING` / `FAILED_TESTING`),
 el correo de quien la creó y la fecha. El usuario **selecciona módulos** en las
 secciones y presiona *Trabajar (N)*; el frontend manda `gizmo:work { names, cwd }`
-con los nombres elegidos (deduplicados entre entornos) y el bridge hace el resto.
+con los nombres elegidos y el bridge hace el resto.
 
+- Cada módulo del panel se puede **comprimir y expandir** con el caret de la
+  izquierda de su fila, y hay un **Comprimir todo / Expandir todo** en la cabecera
+  del entorno para hacerlo de una sola vez. La tabla de tareas de un módulo
+  comprimido **no se renderiza** (con varios módulos de 20 tareas eso es la
+  diferencia entre scrollear y no). Por defecto los módulos arrancan
+  **comprimidos**: el panel abre compacto (nombre, cantidad y marca de prueba
+  fallida) y se despliega lo que hace falta; la selección para *Trabajar (N)* vive
+  en la fila del módulo, así que no hace falta desplegar para elegir. El estado se
+  guarda en `localStorage['vega:openModules']` porque el panel se **desmonta** al
+  cerrarlo: en memoria se perdería en cada cierre. El caret es un botón **aparte**
+  de la fila: la fila ya es un botón de selección y un `<button>` dentro de otro no
+  es HTML válido.
 - El bridge **resuelve cada nombre contra las carpetas reales** que hay bajo la
   ruta base (match normalizado: `MOVILNET-SELLER` matchea `movilnet-seller`). Si
   un nombre no coincide con ninguna carpeta, lo avisa por el chat y **no inventa
@@ -827,12 +861,17 @@ con los nombres elegidos (deduplicados entre entornos) y el bridge hace el resto
   consulte y **resuma** las tareas. Si el usuario responde por texto, Gizmo puede
   cerrar el turno con `[[VEGA_WORK]] <carpetas separadas por coma> [[/VEGA_WORK]]`
   y el bridge arranca los workers igual (mismo camino de resolución).
-- El progreso de cada módulo aparece como una fila de estado en el panel
-  **Gestor de tareas** (con las preguntas y su caja de respuesta) y como líneas
-  en la consola del módulo (stream `gizmo`). Los estados se muestran en español.
+- El progreso de cada módulo aparece como **tarjetas del tablero Kanban** en el panel
+  **Gestor de tareas** (una tarjeta por tarea de Acme, con las preguntas y su
+  caja de respuesta) y como líneas en la consola del módulo (stream `gizmo`). Los
+  estados se muestran en español.
 - La tabla del panel **Módulos** traduce las etiquetas crudas: `PENDING` →
   *Pendiente*, `FAILED_TESTING` → *Prueba fallida*, `BUG` → *Error*, `NEW` →
-  *Nuevo* (`frontend/src/utils/taskLabels.js`). La línea `Arrancando …` del chat
+  *Nuevo*, `IMPROVEMENT` → *Mejora* (`frontend/src/utils/taskLabels.js`, con tests
+  en `frontend/scripts/task-labels.test.js`). Un valor que **no** esté en el mapa se
+  muestra **crudo** (tal como lo manda la API): por eso, cuando aparece un estado o
+  un tipo nuevo, hay que **agregarlo al mapa** en vez de esperar que se traduzca
+  solo. La línea `Arrancando …` del chat
   lista cada módulo con los ids de sus tareas (`#4547`).
 
 **Máquina de estados del worker**
@@ -880,12 +919,84 @@ Gizmo cierra cada turno con uno de estos bloques de texto:
   (`--session <id>`).
 - `[[VEGA_DONE]] ... [[/VEGA_DONE]]` → terminó el módulo. El bridge deja el
   worker en `done` y el panel **Gestor de tareas** muestra el resumen.
+- `[[VEGA_TASK]] #<id> working [[/VEGA_TASK]]` y
+  `[[VEGA_TASK]] #<id> done [[/VEGA_TASK]]` → la **tarea puntual** que el worker
+  empezó o terminó. Son para el tablero Kanban y se emiten **apenas ocurre**, no
+  al final del turno: `#scanTaskMarkers` (`gizmoManager.js`) los interpreta en
+  vivo, mientras el texto del turno llega. El bridge actualiza la tarea activa
+  del worker, deja una línea `system` visible (`▶ Tarea #4547 en curso.`) y emite
+  `gizmo:module` con `taskId` / `taskState` / `doneTaskIds`.
 - `[[VEGA_WORK]] ... [[/VEGA_WORK]]` (solo el chat de Gizmo) → arrancá workers
   para esos módulos. El bridge resuelve los nombres contra la ruta base y lanza
   un worker por módulo; también emite una línea `system` en el chat.
 
 Las líneas que contienen un marcador `[[VEGA_...]]` **no se muestran** en la
 conversación: son protocolo, no charla.
+
+**El tablero y el marcador.** El panel **Gestor de tareas** es un tablero Kanban
+cuyas tarjetas son las **tareas de Acme** (traídas con `fetchTasks`, el mismo
+`GET /api/gizmo/tasks` que usa el panel Módulos), no los módulos. Cada tarjeta
+muestra la descripción, el módulo (con su entorno, hoy solo `APP`) y su estado
+(`Pendiente` / `Prueba fallida`), y su columna sale del estado del worker de su
+módulo: la tarea que el worker avisó con `working` va a *En curso* (o a
+*Esperando decisión* si el worker está `awaiting`), las que avisó con `done` van a
+*Lista*, y el resto queda en *Pendiente* / *Prueba fallida* según su estado. Una
+columna **Error** aparece solo si hay algún worker en `error`.
+
+**Color de las columnas.** Cada columna va **pintada entera** (fondo + cabecera +
+borde) con el color de la **paleta ACTIVA**. **Las tarjetas NO se pintan**: siguen
+con su superficie (`bg-white`), que es lo que mantiene legible la descripción; el
+color identifica la columna, no el contenido.
+
+Los tokens son una rampa (`night → navy → mid → steel → sky → ice → mist`), así que
+el tablero se lee como un degradado de "sin empezar" a "terminado" — *En curso* usa
+`steel` (el acento real) y *Lista* el más cargado. **Solo la columna *Error* sale de
+la paleta**: ahí el fallo es del sistema, no de una tarea, y el rojo es la regla del
+proyecto para eso; es la única que **no cambia** de color al cambiar de tema.
+*Prueba fallida* **no va en rojo**: es una tarea PENDIENTE que volvió de testing, no
+un fallo del sistema, y pintarla de rojo la hacía gritar más que el resto del
+tablero. Comparte el tono de *Pendiente*, así que la diferencia entre una tarea
+`PENDING` y una `FAILED_TESTING` queda en el **badge de la tarjeta**, que es lo único
+que las distingue de un vistazo.
+
+El mecanismo vive en `style.css` (`.vg-tone-*`) y el mapa en `COLUMN_TONES`
+(`TaskManagerPanel.vue`). **Dos trampas que costaron encontrar** y que hay que
+respetar al tocar esto:
+
+1. **No usar utilidades con opacidad** (`bg-steel/30`). Tailwind resuelve el
+   modificador en BUILD TIME contra el valor estático del tema y lo hornea como
+   `#5483b34d` — el color de la paleta **BASE**. La columna queda con el color de la
+   paleta base y **no cambia al cambiar de paleta**. (Es un problema que ya tiene
+   todo el proyecto: `bg-ice/40` compila a `#c1e8ff66`.)
+2. **`color-mix()` tampoco sirve**: el pipeline de CSS lo colapsa a `var(--vg-tone)`
+   y **se come la opacidad**, así que la columna saldría **sólida**. Por eso el
+   tinte se pinta con una **capa** (`::before` + `opacity`), que solo usa
+   propiedades básicas y sobrevive cualquier minificado. La capa vive en el
+   elemento que **no scrollea** (la columna), así cubre todo el alto aunque la lista
+   de tarjetas scrollee.
+
+El color del texto va aparte y depende del tono: en modo oscuro `text-night` se
+remapea a texto CLARO (`style.css:215`), así que sobre el rojo claro hace falta su
+par `bg-red-*` + `text-red-700`, que tiene contraste propio en los dos modos.
+
+Una tarea está **en curso solo si su worker está ACTIVO** (`queued`, `working` o
+`awaiting`). No alcanza con que el worker tenga el `taskId` puesto: `stop()` deja el
+worker en `done` sin limpiarlo, así que sin esa guarda la tarjeta quedaría pegada
+en *En curso* para siempre. Si el worker no está activo, la tarea vuelve a su
+columna por estado (no se terminó, sigue pendiente).
+
+En *Lista* conviven dos cosas: las **tareas** que el agente reportó `done` (quedan,
+no se borran) y una tarjeta de **módulo** con su resumen y *Pasar a otro*. Esa
+tarjeta distingue **Terminó** de **Detenido por vos** con el campo `aborted` del
+payload: un turno que detuviste y uno que terminó sin emitir `[[VEGA_DONE]]`
+quedan los DOS en `done` **sin resumen**, así que el resumen no alcanza para
+distinguirlos.
+
+Como el bridge no persiste las tareas del módulo (`#collectTasksByModule` las
+pasa a `#buildInstruction` y las descarta), **si el agente no emite el marcador el
+tablero no puede saber qué tarea puntual hace**: en ese caso muestra una tarjeta
+de módulo con `tarea sin identificar` en lugar de inventar una. La asignación de
+tarjetas a columnas **nunca** se infiere de texto libre.
 
 Así se conserva la regla de "preguntar antes de hacer": el relay (pregunta →
 respuesta → misma sesión) mantiene viva la conversación aunque cada turno sea un
@@ -961,7 +1072,7 @@ se elige un **objetivo** (el selector sigue disponible):
   subir la versión del `package.json` antes de cada cambio salvo que ya haya una
   pendiente; una tarea a la vez; NUNCA `git add/commit/push/rebase/reset --hard`
   sin pedido explícito), el protocolo headless de marcadores y un resumen
-  best-effort de tareas (DEMO/APP por módulo). Su salida llega con
+  best-effort de tareas (por entorno y módulo). Su salida llega con
   `projectId: '__gizmo__'` (los textos con stream `gizmo`, el ciclo de vida con
   `system`). Como `__main__`, es virtual: no ocupa concurrencia ni necesita
   activación manual. Acepta **adjuntos (imágenes)**: el bridge los escribe a
@@ -1222,8 +1333,10 @@ Checklist obligatorio para cualquier cambio futuro:
 8. **Nada de `<iframe>`** ni nada que requiera sesiones compartidas.
 9. **Antes de cerrar**: `npm run build:frontend`, `npm run check:agent-prompt`,
    `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`,
-   `npm --prefix bridge run test:gizmo-model`, `npm run test:clipboard-notes`,
-   `npm run test:scroll-memory` y una prueba manual en modo liviano.
+   `npm --prefix bridge run test:gizmo-model`, `npm --prefix bridge run
+   test:gizmo-task-marker`, `npm run test:clipboard-notes`,
+   `npm run test:scroll-memory`, `npm run test:task-board`,
+   `npm run test:task-labels` y una prueba manual en modo liviano.
 
 ### 10.7 Configuración y claves relevantes
 
@@ -1243,6 +1356,8 @@ Checklist obligatorio para cualquier cambio futuro:
 | `vega:gizmoPos` (localStorage) | — | Posición del botón de Gizmo |
 | `vega:taskPollMs` (localStorage) | `300000` | Cadencia del sondeo de tareas (ms) |
 | `vega:clipboardNotes` (localStorage) | `[]` | Notas del panel Portapapeles (tope 200) |
+| `vega:collapsedModules` (localStorage) | — | Clave vieja, ya no se usa: `readOpen()` la borra al leer |
+| `vega:openModules` (localStorage) | `[]` | Módulos del panel Módulos que el usuario desplegó (clave `ENTORNO\|modulo`); el resto arranca comprimido |
 
 Telemetría de gentle-ai: envía **solo metadatos** y se puede desactivar con
 `DO_NOT_TRACK=1` (o `GENTLE_AI_TELEMETRY=0`).

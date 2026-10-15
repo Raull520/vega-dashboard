@@ -13,7 +13,10 @@
     "generate:palettes": "npm --prefix frontend run generate:palettes",
     "check:quoting": "npm --prefix bridge run check:quoting",
     "check:agent-prompt": "npm --prefix bridge run test:agent-prompt",
+    "test:gizmo-task-marker": "npm --prefix bridge run test:gizmo-task-marker",
     "test:clipboard-notes": "npm --prefix frontend run test:clipboard-notes",
-    "test:scroll-memory": "npm --prefix frontend run test:scroll-memory"
+    "test:scroll-memory": "npm --prefix frontend run test:scroll-memory",
+    "test:task-board": "npm --prefix frontend run test:task-board",
+    "test:task-labels": "npm --prefix frontend run test:task-labels"
   }
 }
