@@ -290,6 +290,12 @@ const DONE_CLOSE = '[[/VEGA_DONE]]';
 // El chat de Gizmo usa este marcador para pedir que se arranquen workers.
 const WORK_OPEN = '[[VEGA_WORK]]';
 const WORK_CLOSE = '[[/VEGA_WORK]]';
+// Un worker de MÓDULO avisa con este marcador qué tarea puntual de Acme está
+// trabajando y cuándo la termina. Sirve para que el tablero Kanban del Gestor de
+// tareas mueva las tarjetas de a UNA tarea, y EN VIVO (no al final del turno).
+// El contenido es `<id> <working|done>`, por ejemplo `#4547 working`.
+const TASK_OPEN = '[[VEGA_TASK]]';
+const TASK_CLOSE = '[[/VEGA_TASK]]';
 
 // ¿La línea pertenece al protocolo de marcadores? No se muestra en la charla.
 function isProtocolLine(line) {
@@ -340,6 +346,63 @@ function extractBetween(text, open, close) {
     return null;
   }
   return text.slice(start + open.length, end);
+}
+
+/**
+ * Interpreta el CONTENIDO de un marcador de tarea: `<id> <estado>`. Estados
+ * válidos: `working` (la empezó) y `done` (la terminó). El `#` del id es
+ * opcional (`#4547` y `4547` valen igual).
+ *
+ * Devuelve `null` si el contenido no es un marcador de tarea válido: así un
+ * bloque mal armado por el modelo no mueve ninguna tarjeta.
+ *
+ * @param {string} content
+ * @returns {{ id: string, state: 'working'|'done' }|null}
+ */
+export function parseTaskMarker(content) {
+  const match = /^\s*#?(\d+)\s+(working|done)\s*$/i.exec(content || '');
+  if (!match) {
+    return null;
+  }
+  return { id: match[1], state: match[2].toLowerCase() };
+}
+
+/**
+ * Busca TODOS los marcadores de tarea COMPLETOS del texto, en orden, con la
+ * posición donde termina cada uno.
+ *
+ * Los marcadores a medio emitir (abren pero todavía no cerraron) se IGNORAN a
+ * propósito: el texto de opencode llega en chunks y el resto del bloque puede
+ * estar en el próximo. Como el llamador solo avanza hasta el final del último
+ * marcador completo, un bloque partido se interpreta cuando termina de llegar.
+ *
+ * @param {string} text
+ * @returns {Array<{ id: string, state: 'working'|'done', end: number }>}
+ */
+export function extractTaskMarkers(text) {
+  const found = [];
+  if (!text) {
+    return found;
+  }
+  // El regex se arma acá (y no una constante de módulo) para no arrastrar el
+  // `lastIndex` entre llamadas.
+  const re = new RegExp(
+    `${escapeRegExp(TASK_OPEN)}([\\s\\S]*?)${escapeRegExp(TASK_CLOSE)}`,
+    'g'
+  );
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const parsed = parseTaskMarker(match[1]);
+    if (parsed) {
+      found.push({ ...parsed, end: re.lastIndex });
+    }
+  }
+  return found;
+}
+
+/** Escapa los caracteres especiales de un texto para usarlo dentro de un regex. */
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export class GizmoManager extends EventEmitter {
@@ -437,6 +500,18 @@ export class GizmoManager extends EventEmitter {
         error: null,
         tokens: 0,
         cost: 0,
+        // Tarea de Acme que este worker reportó estar trabajando con el
+        // marcador `[[VEGA_TASK]]`, y las que ya reportó terminadas. Los usa el
+        // tablero Kanban para mover UNA tarjeta, no el módulo entero.
+        // `doneTaskIds` se conserva si el worker se recrea para el mismo módulo,
+        // así la columna "Lista" no se vacía al reiniciar el turno.
+        taskId: null,
+        taskState: null,
+        doneTaskIds: existing?.doneTaskIds || [],
+        // ¿El último turno lo detuvo el usuario? Distingue "Terminó" de
+        // "Detenido" en el tablero, porque un worker detenido queda `done` SIN
+        // resumen (igual que un turno que terminó sin emitir `[[VEGA_DONE]]`).
+        aborted: false,
         // Modelo/variante del agente Gizmo, resueltos del config de opencode.
         model: modelInfo.model,
         variant: modelInfo.variant,
@@ -599,6 +674,19 @@ export class GizmoManager extends EventEmitter {
       // Matamos el ÁRBOL (cmd.exe + opencode): un `child.kill()` solo mataría
       // el `cmd.exe` y dejaría el `opencode` huérfano corriendo.
       killProcessTree(worker.run.child);
+    }
+
+    // Un turno que estaba EN CURSO (o esperando cupo/decisión) no "terminó":
+    // lo detuvo el usuario. Lo marcamos para que el tablero Kanban no muestre
+    // "Terminó" cuando en realidad se abortó. Un worker que YA estaba `done` o
+    // `error` conserva su final real: "Pasar a otro" no lo convierte en
+    // detención (solo cierra el turno y el frontend descarta la tarjeta).
+    if (
+      worker.status === GIZMO_STATE.WORKING ||
+      worker.status === GIZMO_STATE.QUEUED ||
+      worker.status === GIZMO_STATE.AWAITING
+    ) {
+      worker.aborted = true;
     }
 
     worker.status = GIZMO_STATE.DONE;
@@ -919,9 +1007,9 @@ export class GizmoManager extends EventEmitter {
   }
 
   /**
-   * Resumen best-effort de tareas pendientes (por entorno DEMO/APP, con el
-   * conteo por módulo) para sembrarlo en el arranque del chat principal. Nunca
-   * lanza: si la consulta falla o falta configuración, devuelve una cadena vacía.
+   * Resumen best-effort de tareas pendientes (del entorno APP, con el conteo por
+   * módulo) para sembrarlo en el arranque del chat principal. Nunca lanza: si la
+   * consulta falla o falta configuración, devuelve una cadena vacía.
    */
   async #buildTasksSummary() {
     let detailed;
@@ -996,6 +1084,15 @@ export class GizmoManager extends EventEmitter {
       question: worker.question || null,
       summary: worker.summary || null,
       error: worker.error || null,
+      // Tarea de Acme en curso y las ya terminadas: el tablero Kanban mueve
+      // tarjetas de TAREA, no el módulo entero. Van SIEMPRE (igual que
+      // question/summary/error) para que el frontend pueda limpiarlas.
+      taskId: worker.taskId || null,
+      taskState: worker.taskState || null,
+      doneTaskIds: Array.isArray(worker.doneTaskIds) ? [...worker.doneTaskIds] : [],
+      // ¿Lo detuvo el usuario? Va siempre (como question/summary/error) para que
+      // el frontend pueda limpiarlo cuando arranca un turno nuevo.
+      aborted: worker.aborted === true,
       ...extra
     };
   }
@@ -1052,6 +1149,10 @@ export class GizmoManager extends EventEmitter {
       stderrBuffer: '',
       stopping: false,
       turnText: '',
+      // Hasta dónde de `turnText` ya buscamos marcadores de tarea. Se avanza solo
+      // hasta el final del último marcador COMPLETO, así un bloque partido entre
+      // dos chunks se interpreta cuando termina de llegar una sola vez.
+      taskScanAt: 0,
       tempFiles: files,
       // Texto largo que viaja por stdin (null = el mensaje va como argumento).
       stdinText: null,
@@ -1061,6 +1162,8 @@ export class GizmoManager extends EventEmitter {
     worker.question = null;
     worker.summary = null;
     worker.error = null;
+    // Un turno NUEVO limpia la marca de "detenido": el turno anterior ya no manda.
+    worker.aborted = false;
 
     // Armamos los argumentos. IMPORTANTE (orden): `--file` es un array "greedy"
     // en el parser de opencode: consume lo que sigue hasta el próximo flag. Por
@@ -1276,6 +1379,9 @@ export class GizmoManager extends EventEmitter {
     // línea por línea como charla (`gizmo`).
     if (event.type === 'text' && typeof event.part?.text === 'string') {
       run.turnText += event.part.text;
+      // Los marcadores de tarea se interpretan ACÁ y no al final del turno: el
+      // tablero Kanban tiene que moverse mientras el agente trabaja.
+      this.#scanTaskMarkers(worker, run);
       for (const textLine of event.part.text.split(/\r?\n/)) {
         // El protocolo de marcadores no se muestra en la conversación.
         if (textLine === '' || isProtocolLine(textLine)) {
@@ -1327,6 +1433,46 @@ export class GizmoManager extends EventEmitter {
     // paso). Los acumulamos para mostrarlos en el proyecto.
     if (event.type === 'step_finish' && event.part) {
       this.#updateUsage(worker, event.part);
+    }
+  }
+
+  /**
+   * Busca marcadores de tarea NUEVOS en el texto acumulado del turno y actualiza
+   * la tarea activa del worker. `working` la marca como en curso; `done` la pasa
+   * a la lista de terminadas. Cada cambio se emite por `module` (lo consume el
+   * tablero Kanban) y deja una línea `system` visible en la consola del módulo.
+   */
+  #scanTaskMarkers(worker, run) {
+    const markers = extractTaskMarkers(run.turnText.slice(run.taskScanAt));
+    if (markers.length === 0) {
+      return;
+    }
+
+    // Solo avanzamos hasta el final del último marcador COMPLETO: lo que quede
+    // después puede ser otro bloque a medio llegar.
+    run.taskScanAt += markers[markers.length - 1].end;
+
+    for (const marker of markers) {
+      if (marker.state === 'working') {
+        // Evita repetir el aviso si el modelo re-emite el mismo marcador.
+        if (worker.taskId === marker.id && worker.taskState === 'working') {
+          continue;
+        }
+        worker.taskId = marker.id;
+        worker.taskState = 'working';
+        this.#emitSystem(worker, `▶ Tarea #${marker.id} en curso.`);
+      } else {
+        if (!Array.isArray(worker.doneTaskIds)) {
+          worker.doneTaskIds = [];
+        }
+        if (!worker.doneTaskIds.includes(marker.id)) {
+          worker.doneTaskIds.push(marker.id);
+        }
+        worker.taskId = null;
+        worker.taskState = null;
+        this.#emitSystem(worker, `✔ Tarea #${marker.id} terminada.`);
+      }
+      this.emit('module', this.#modulePayload(worker));
     }
   }
 
@@ -1516,6 +1662,7 @@ export class GizmoManager extends EventEmitter {
       'Seguí TODAS tus reglas habituales: respetá el AGENTS.md del módulo, priorizá las tareas FAILED_TESTING antes que las PENDING, pedí permiso antes de tocar Gruntfile/callservices/index, subí la versión del package.json cuando corresponda, trabajá una tarea a la vez y NO hagas commit ni push.',
       'IMPORTANTE: en este entorno NO hay interfaz interactiva y la herramienta "question" NO está disponible.',
       'Cada vez que necesites una decisión mía, terminá tu turno con exactamente: [[VEGA_QUESTION]] <tu pregunta> [[/VEGA_QUESTION]] y detenete; las opciones van SIEMPRE como lista numerada (1., 2., ...) DENTRO del bloque, así Vega las muestra como botones; te respondo en el próximo mensaje.',
+      'Avisá QUÉ TAREA puntual estás trabajando, en el momento en que pasa, con estos dos marcadores (son para el tablero Kanban de Vega): cuando EMPEZÁS una tarea escribí en su propia línea [[VEGA_TASK]] #<id> working [[/VEGA_TASK]], y cuando la TERMINÁS escribí [[VEGA_TASK]] #<id> done [[/VEGA_TASK]]. Mandalos SIEMPRE, uno por cada cambio de tarea, apenas ocurre (no al final del turno).',
       'Cuando termines el trabajo de este módulo (o no queden tareas), terminá con: [[VEGA_DONE]] <resumen corto> [[/VEGA_DONE]]'
     );
 

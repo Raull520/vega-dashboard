@@ -262,6 +262,74 @@ body {
     linear-gradient(160deg, var(--vg-canvas-top) 0%, var(--color-ice) 62%, var(--vg-canvas-bottom) 100%);
 }
 
+/* --- Tonos de las columnas del tablero (panel "Gestor de tareas") ---------
+ * El COLOR sale de la paleta ACTIVA.
+ *
+ * OJO AL TOCARLO: NUNCA usar una utilidad con modificador de opacidad tipo
+ * `bg-steel/30`. Tailwind resuelve ese modificador en BUILD TIME contra el valor
+ * estático del tema y lo hornea como `#5483b34d` (el color de la paleta BASE): la
+ * columna quedaría con el color de la paleta base y NO cambiaría al cambiar de
+ * paleta. Verificado en el CSS compilado (todo el proyecto tiene ese problema).
+ *
+ * Y `color-mix()` TAMPOCO sirve acá: el pipeline de CSS lo colapsa a
+ * `var(--vg-tone)` y se come la opacidad, así que la columna saldría SÓLIDA. Por
+ * eso el tinte se pinta con una CAPA (`::before` + `opacity`), que solo usa
+ * propiedades básicas y sobrevive cualquier minificado.
+ *
+ * Cada tono fija `--vg-tone` con el color de la paleta activa. La capa vive en el
+ * elemento que NO scrollea (la columna), así cubre todo el alto aunque la lista de
+ * tarjetas scrollee; la cabecera suma su propia capa, más fuerte, para leerse como
+ * la barra de título. Las TARJETAS no se tocan.
+ *
+ * El ROJO no está acá: no sale de la paleta (regla del proyecto, solo para el
+ * fallo) y va con sus clases de Tailwind en el componente.
+ */
+.vg-tone-pending {
+  --vg-tone: var(--color-sky);
+}
+
+.vg-tone-working {
+  --vg-tone: var(--color-steel);
+}
+
+.vg-tone-awaiting {
+  --vg-tone: var(--color-mid);
+}
+
+.vg-tone-done {
+  --vg-tone: var(--color-navy);
+}
+
+.vg-tone-body,
+.vg-tone-head {
+  position: relative;
+  /* `isolate` encierra la capa: sin esto, el `z-index: -1` del pseudo podría
+     escaparse por detrás del fondo de un ancestro y el tinte no se vería. */
+  isolation: isolate;
+}
+
+.vg-tone-body::before,
+.vg-tone-head::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-color: var(--vg-tone);
+  pointer-events: none;
+}
+
+.vg-tone-body::before {
+  opacity: 0.28;
+}
+
+.vg-tone-head::before {
+  opacity: 0.5;
+}
+
+.vg-tone-border {
+  border-color: var(--vg-tone);
+}
+
 /* @generated:palettes:start */
 /* Nord */
 [data-theme="p01-light"] {

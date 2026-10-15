@@ -427,7 +427,16 @@ const gizmoWorkItems = computed(() =>
         state: entry.state,
         question: entry.question,
         summary: entry.summary,
-        error: entry.error
+        error: entry.error,
+        // Tarea de Acme que el worker avisó estar trabajando y las que ya
+        // terminó (marcador `[[VEGA_TASK]]`). El tablero Kanban mueve tarjetas de
+        // TAREA con esto, no el módulo entero.
+        taskId: entry.taskId || null,
+        taskState: entry.taskState || null,
+        doneTaskIds: Array.isArray(entry.doneTaskIds) ? entry.doneTaskIds : [],
+        // ¿El último turno lo detuvo el usuario? El tablero lo muestra como
+        // "Detenido" en vez de "Terminó".
+        aborted: entry.aborted === true
       };
     })
 );
@@ -554,10 +563,13 @@ watch(gizmoTargets, (targets) => {
         @change-concurrency="setConcurrency"
       />
 
-      <!-- Gestor de tareas: trabajos de Gizmo en curso (un worker por módulo). -->
+      <!-- Gestor de tareas: tablero Kanban por TAREA (una por tarea de
+           Acme, no por módulo). El bridge avisa qué tarea puntual está
+           trabajando cada módulo con el marcador `[[VEGA_TASK]]`. -->
       <TaskManagerPanel
         v-else-if="activePanel === 'tasks'"
         :work-items="gizmoWorkItems"
+        :fetch-tasks="fetchGizmoTasks"
         @answer="handleGizmoAnswer"
         @stop="handleGizmoStop"
       />
