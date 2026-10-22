@@ -35,6 +35,7 @@ import { syncGizmoAgent } from './src/gizmoAgent.js';
 import { listSessions, exportSessionMessages, deleteSession } from './src/sessions.js';
 import { listCommands } from './src/commands.js';
 import { readModelCatalog } from './src/models.js';
+import { getAllModelChoices } from './src/moduleModels.js';
 import { fetchSpec, summarizeSpec, buildFormModel } from './src/services.js';
 import { listApis, addApi, updateApiMeta, removeApi, executeRequest } from './src/serviceApis.js';
 import { ProcessManager } from './src/processManager.js';
@@ -210,13 +211,16 @@ app.get('/api/commands', (_req, res) => {
   res.json({ ok: true, commands: listCommands() });
 });
 
-// Catálogo de modelos y variantes disponibles (solo ids; sin credenciales) y el
-// modelo por defecto configurado en gentle-ai (para preseleccionarlo).
+// Catálogo de modelos y variantes disponibles (solo ids; sin credenciales), el
+// modelo por defecto configurado en gentle-ai (para preseleccionarlo) y las
+// elecciones ya guardadas por objetivo (para mostrarlas antes de que exista un
+// worker).
 app.get('/api/models', (_req, res) => {
   res.json({
     ok: true,
     models: readModelCatalog(),
-    defaultModel: gizmoManager.getDefaultModel()
+    defaultModel: gizmoManager.getDefaultModel(),
+    choices: getAllModelChoices()
   });
 });
 

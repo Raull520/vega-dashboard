@@ -506,7 +506,7 @@ Además del WebSocket, el bridge expone rutas HTTP por `fetch`.
 | GET    | `/api/gizmo/tokens` | —                        | `{ ok: true, environments: [ { name, configured } ] }` (nunca el valor)          |
 | POST   | `/api/gizmo/tokens` | `{ environment, token }` | `{ ok: true, environment }` o `{ ok: false, error }`                             |
 | GET    | `/api/commands`    | —                         | `{ ok: true, commands: [ { name, description } ] }`                              |
-| GET    | `/api/models`      | —                         | `{ ok: true, models: [ { provider, model, id, variants } ] }`                     |
+| GET    | `/api/models`      | —                         | `{ ok: true, models: [ { provider, model, id, variants } ], defaultModel: { model, variant }, choices: { [targetId]: { model, variant } } }` |
 | GET    | `/api/sessions`    | query `directory`         | `{ ok: true, sessions: [ { id, title, updated, created } ] }`                    |
 | GET    | `/api/session/messages` | query `directory`, `id` | `{ ok: true, messages: [ { role, text, ts, images? } ] }`                     |
 | DELETE | `/api/sessions`    | query `directory`, `id`   | `{ ok: true }`                                                                    |
@@ -715,7 +715,7 @@ panel **Subagentes** del menú radial (satélite `fa-robot`) muestra estos datos
 | `gizmo:stop`      | `{ projectId }`                           | Detiene el worker de Gizmo de un módulo    |
 | `gizmo:reset`     | `{ targetId }`                            | Empieza una conversación nueva (olvida la sesión de opencode) |
 | `gizmo:session`   | `{ targetId, cwd, name?, sessionId }`     | Retoma una sesión de opencode anterior (volver a una conversación) |
-| `gizmo:setModel`  | `{ targetId, model, variant }`            | Cambia la IA/variante de un objetivo (validado contra el catálogo) |
+| `gizmo:setModel`  | `{ targetId, model, variant }`            | Cambia la IA/variante de un objetivo (validado contra el catálogo; confirma con `gizmo:module` aunque todavía no haya worker) |
 
 `attachments` es un array de `{ name, mime, dataBase64 }` (máximo 3, ~8 MB cada
 uno; los más grandes se rechazan con un mensaje `error`). `agent` es opcional.
@@ -816,6 +816,19 @@ propio (`--variant` no existe y el proceso muere con *Unrecognized flag*); por e
 el bridge arma el valor con `buildModelArg()` (`bridge/src/gizmoManager.js`) y no
 pasa nunca un `--variant`. Sin variante elegida, `--model` va solo (usa el default
 del modelo). Cubierto por `npm --prefix bridge run test:gizmo-model`.
+
+La elección se **confirma al instante**, aunque ese objetivo todavía no tenga un
+worker: los workers nacen en el primer turno, así que antes el bridge guardaba la
+elección sin avisar y el selector seguía mostrando la IA por defecto (parecía
+que *Aplicar* no hacía nada). Ahora el bridge emite `gizmo:module` con `model` y
+`variant` —o `null` al volver al default, para que el cliente limpie el valor
+viejo— y el próximo turno ya arranca con la elección guardada. Al cargar,
+`GET /api/models` devuelve también `choices` (las elecciones guardadas por
+objetivo) y `App.vue` las siembra en los objetivos visibles, así al recargar el
+selector muestra lo elegido y no el default. Si la elección no
+es válida contra el catálogo, en vez de fallar en silencio deja una línea
+`system` visible en esa consola (`⚠ No se pudo cambiar la IA: …`). Cubierto por
+`npm --prefix bridge run test:gizmo-set-model`.
 
 El panel **Monitoreo de Consumo** (menú radial) muestra, por proyecto activo, el
 modelo, la variante, los tokens usados y el costo. Sale del estado que ya difunde
@@ -1334,9 +1347,10 @@ Checklist obligatorio para cualquier cambio futuro:
 9. **Antes de cerrar**: `npm run build:frontend`, `npm run check:agent-prompt`,
    `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`,
    `npm --prefix bridge run test:gizmo-model`, `npm --prefix bridge run
-   test:gizmo-task-marker`, `npm run test:clipboard-notes`,
-   `npm run test:scroll-memory`, `npm run test:task-board`,
-   `npm run test:task-labels` y una prueba manual en modo liviano.
+   test:gizmo-set-model`, `npm --prefix bridge run test:gizmo-task-marker`,
+   `npm run test:clipboard-notes`, `npm run test:scroll-memory`,
+   `npm run test:task-board`, `npm run test:task-labels` y una prueba manual en
+   modo liviano.
 
 ### 10.7 Configuración y claves relevantes
 

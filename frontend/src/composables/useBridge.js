@@ -755,12 +755,32 @@ export function useBridge() {
   /**
    * Cambia el modelo/variante de un objetivo (proyecto o chat de Gizmo). El bridge
    * lo valida contra el catálogo y lo persiste; aplica desde el próximo turno.
+   * La confirmación llega por `gizmo:module` (también cuando todavía no hay
+   * worker), así que la etiqueta del selector se actualiza sola.
    */
   function setModuleModel({ targetId, model, variant } = {}) {
     if (!targetId) {
       return false;
     }
     return send('gizmo:setModel', { targetId, model, variant });
+  }
+
+  /**
+   * Siembra en `gizmoModules` la IA que el bridge ya tiene guardada para un
+   * objetivo, para que el selector muestre lo aplicado ANTES del primer turno
+   * (los workers nacen ahí). Solo mezcla `model`/`variant`: no inventa estado de
+   * worker. Se usa al cargar el catálogo (`choices` de `/api/models`).
+   */
+  function seedModelChoice(targetId, { model, variant } = {}) {
+    if (!targetId) {
+      return;
+    }
+    gizmoModules[targetId] = {
+      ...gizmoModules[targetId],
+      projectId: targetId,
+      model: model || null,
+      variant: variant || null
+    };
   }
 
   /**
@@ -822,6 +842,7 @@ export function useBridge() {
     answerGizmo,
     stopGizmo,
     setModuleModel,
+    seedModelChoice,
     resetGizmoChat
   };
 }

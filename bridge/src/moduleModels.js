@@ -15,7 +15,10 @@ import { isValidModel, isValidVariant } from './models.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(here, '..', 'data');
-const DATA_FILE = path.join(DATA_DIR, 'module-models.json');
+// Archivo de elecciones. `VEGA_MODULE_MODELS_FILE` lo redirige (lo usan los
+// tests para no escribir el archivo real del usuario), igual que
+// `VEGA_MODELS_FILE` en models.js.
+const DATA_FILE = process.env.VEGA_MODULE_MODELS_FILE || path.join(DATA_DIR, 'module-models.json');
 
 // Cache en memoria del archivo de elecciones.
 let store = null;
@@ -37,7 +40,7 @@ function load() {
 /** Persiste el archivo (best-effort). */
 function persist() {
   try {
-    mkdirSync(DATA_DIR, { recursive: true });
+    mkdirSync(path.dirname(DATA_FILE), { recursive: true });
     writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), 'utf8');
   } catch {
     // Persistencia best-effort: la sesión sigue aunque falle.
@@ -86,4 +89,22 @@ export function setModelChoice(targetId, { model, variant } = {}) {
   return { ok: true, choice: { model: cleanModel, variant: cleanVariant } };
 }
 
-export default { getModelChoice, setModelChoice };
+/**
+ * Devuelve una copia de TODAS las elecciones guardadas
+ * (`{ [targetId]: { model, variant } }`). La usa `/api/models` para que el
+ * frontend muestre lo elegido incluso antes de que ese objetivo tenga un
+ * worker (los workers nacen en el primer turno).
+ */
+export function getAllModelChoices() {
+  const data = load();
+  const out = {};
+  for (const [targetId, entry] of Object.entries(data)) {
+    if (!entry || typeof entry !== 'object' || !entry.model) {
+      continue;
+    }
+    out[targetId] = { model: entry.model, variant: entry.variant || '' };
+  }
+  return out;
+}
+
+export default { getModelChoice, setModelChoice, getAllModelChoices };

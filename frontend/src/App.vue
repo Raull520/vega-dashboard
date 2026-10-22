@@ -76,6 +76,7 @@ const {
   loadGizmoSession,
   deleteSession,
   setModuleModel,
+  seedModelChoice,
   stop,
   maxConcurrency,
   setConcurrency,
@@ -126,6 +127,10 @@ const chatTarget = ref('__gizmo__');
 const models = ref([]);
 // IA configurada en gentle-ai (default cuando un objetivo no eligió un modelo).
 const defaultModel = ref({ model: '', variant: '' });
+// IA ya guardada por objetivo en el bridge (`choices` de `/api/models`). Se
+// siembra en los objetivos que están en pantalla para que el selector muestre
+// lo aplicado aunque ese objetivo todavía no tenga un worker.
+const modelChoices = ref({});
 
 // Cargamos el catálogo y el default una vez, al montar.
 onMounted(async () => {
@@ -136,7 +141,27 @@ onMounted(async () => {
   if (res?.defaultModel) {
     defaultModel.value = res.defaultModel;
   }
+  if (res?.choices && typeof res.choices === 'object') {
+    modelChoices.value = res.choices;
+  }
 });
+
+// Sembramos la IA guardada en los objetivos visibles (módulos cargados y el chat
+// principal). Solo cuando ese objetivo todavía no tiene estado de worker: si ya
+// lo tiene, ese estado es más nuevo que la elección leída al arrancar.
+watch(
+  [loadedModules, modelChoices],
+  () => {
+    const targets = [...loadedModules.value.map((module) => module.id), '__gizmo__'];
+    for (const targetId of targets) {
+      const choice = modelChoices.value[targetId];
+      if (choice && !gizmoModules[targetId]) {
+        seedModelChoice(targetId, choice);
+      }
+    }
+  },
+  { immediate: true, deep: true }
+);
 
 // Persistimos la lista de módulos; si queda vacía, limpiamos el resaltado.
 watch(

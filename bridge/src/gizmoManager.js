@@ -790,13 +790,31 @@ export class GizmoManager extends EventEmitter {
   setModel(targetId, { model, variant } = {}) {
     const saved = setModelChoice(targetId, { model, variant });
     if (!saved.ok) {
+      // Un rechazo no puede quedar en silencio: sin eco `gizmo:module` la
+      // consola no cambia nada y parece que "Aplicar" no hizo nada. Lo dejamos
+      // como línea visible en la conversación de ESE objetivo.
+      if (typeof targetId === 'string' && targetId.trim() !== '') {
+        this.#emitSystemTo(targetId, `⚠ No se pudo cambiar la IA: ${saved.error}`);
+      }
       return saved;
     }
+
+    // `null` (no ausente) para que el merge del cliente pueda limpiar el valor
+    // viejo cuando se vuelve al default del agente.
+    const choice = {
+      model: saved.choice.model || null,
+      variant: saved.choice.variant || null
+    };
     const worker = this.workers.get(targetId);
     if (worker) {
-      worker.model = saved.choice.model || undefined;
-      worker.variant = saved.choice.variant || undefined;
+      worker.model = choice.model;
+      worker.variant = choice.variant;
       this.emit('module', this.#modulePayload(worker));
+    } else {
+      // Todavía no hay worker: nacen en el primer turno. La elección YA quedó
+      // guardada y ese turno la va a usar; confirmamos igual para que el
+      // selector muestre lo aplicado sin esperar a que haya un proceso.
+      this.emit('module', { projectId: targetId, ...choice });
     }
     return { ok: true, choice: saved.choice };
   }
@@ -1066,15 +1084,17 @@ export class GizmoManager extends EventEmitter {
 
   /**
    * Payload base de un evento `module`, con el modelo y la variante del agente
-   * Gizmo para que el proyecto muestre qué motor usa esa consola. Los campos
-   * vacíos se omiten (el frontend oculta el dato si no lo conoce).
+   * Gizmo para que el proyecto muestre qué motor usa esa consola. `model` y
+   * `variant` van SIEMPRE (null si están vacíos), igual que
+   * question/summary/error: si se omitieran, el merge del cliente conservaría
+   * la elección vieja y volver al default del agente no se vería.
    */
   #modulePayload(worker, extra = {}) {
     return {
       projectId: worker.projectId,
       state: worker.status,
-      model: worker.model || undefined,
-      variant: worker.variant || undefined,
+      model: worker.model || null,
+      variant: worker.variant || null,
       // Posición 1-based en la cola FIFO COMPARTIDA: solo si el worker espera
       // cupo (`pending`). Los proyectos la muestran como "En cola #N".
       queuePosition: worker.pending?.position?.() || undefined,
