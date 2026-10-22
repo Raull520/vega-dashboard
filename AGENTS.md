@@ -58,7 +58,9 @@ vega-dashboard/
 │     ├─ gizmo-agent.test.js    # Test del sync idempotente del agente Gizmo
 │     ├─ gizmo-parts.test.js    # Test de la traducción de partes JSONL
 │     ├─ gizmo-orchestrator.test.js  # Test del chat principal (orquestador) vs proyectos
-│     └─ gizmo-model.test.js    # Test del `--model#variante` (nunca `--variant`)
+│     ├─ gizmo-model.test.js    # Test del `--model#variante` (nunca `--variant`)
+│     ├─ sessions.test.js       # Test del export/listado de sesiones (forma v2 y v1)
+│     └─ fake-sessions-opencode.mjs # Doble de prueba del CLI para sessions.test.js
 ├─ agents/
 │  └─ gizmo.md                  # Agente Gizmo del repo (fuente única; el bridge lo sincroniza como vega-gizmo.md)
 ├─ scripts/
@@ -528,9 +530,22 @@ directorio (para "volver" a una conversación anterior). Envuelve
 
 `GET /api/session/messages?directory=<ruta>&id=<sesión>` devuelve los mensajes
 de esa sesión (`[{ role, text, ts, images? }]`) para **replayear** la
-conversación al volver a ella, **incluidas las imágenes adjuntas**: los `file`
-parts con `url` data URL se devuelven en `images`. Envuelve `opencode export
-<id>` y limpia el preámbulo que inyecta Vega (chat y arranque de consola).
+conversación al volver a ella, **incluidas las imágenes adjuntas**. Envuelve
+`opencode session export <id>` (en opencode **v2** el `export` de primer nivel
+ya **no existe**: `opencode export <id>` sale con código 1) y entiende las dos
+formas de export:
+
+- **v2**: el usuario es `{ type: 'user', time, text, files }` (las imágenes van
+  en `files` con `data` en base64) y el asistente es
+  `{ type: 'assistant', time, content: [{ type: 'text' | 'reasoning' | 'tool' }] }`.
+  Solo se replayea el texto (`reasoning` y `tool` se descartan).
+- **v1 (vieja)**: `{ info: { role, time }, parts }`, con las imágenes como
+  `file` parts cuya `url` ya es una data URL.
+
+Las imágenes se devuelven en `images` como data URL. Además limpia el preámbulo
+que inyecta Vega (chat y arranque de consola). Si el CLI falla, el error
+conserva el final de su `stderr` (p. ej. `session not found`) en vez de un
+`opencode exited 1` mudo. Cubierto por `npm --prefix bridge run test:sessions`.
 
 `DELETE /api/sessions?directory=<ruta>&id=<sesión>` borra una sesión de opencode
 (envuelve `opencode session delete <id>`).
@@ -1348,6 +1363,7 @@ Checklist obligatorio para cualquier cambio futuro:
    `npm run check:quoting`, `npm --prefix bridge run test:gizmo-tasks`,
    `npm --prefix bridge run test:gizmo-model`, `npm --prefix bridge run
    test:gizmo-set-model`, `npm --prefix bridge run test:gizmo-task-marker`,
+   `npm --prefix bridge run test:sessions`,
    `npm run test:clipboard-notes`, `npm run test:scroll-memory`,
    `npm run test:task-board`, `npm run test:task-labels` y una prueba manual en
    modo liviano.

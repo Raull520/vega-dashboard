@@ -14,6 +14,7 @@
     "check:quoting": "npm --prefix bridge run check:quoting",
     "check:agent-prompt": "npm --prefix bridge run test:agent-prompt",
     "test:gizmo-task-marker": "npm --prefix bridge run test:gizmo-task-marker",
+    "test:sessions": "npm --prefix bridge run test:sessions",
     "test:clipboard-notes": "npm --prefix frontend run test:clipboard-notes",
     "test:scroll-memory": "npm --prefix frontend run test:scroll-memory",
     "test:task-board": "npm --prefix frontend run test:task-board",

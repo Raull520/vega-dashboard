@@ -20,6 +20,7 @@
     "test:gizmo-set-model": "node scripts/gizmo-set-model.test.js",
     "test:gizmo-parts": "node scripts/gizmo-parts.test.js",
     "test:gizmo-task-marker": "node scripts/gizmo-task-marker.test.js",
+    "test:sessions": "node scripts/sessions.test.js",
     "test:services": "node scripts/services.test.js",
     "test:service-apis": "node scripts/service-apis.test.js"
   },
