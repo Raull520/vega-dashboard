@@ -8,9 +8,9 @@
  *  3. El correo prioriza `created_by` (creador) y cae a `tester_email`.
  *  4. El resultado NO incluye tokens ni URLs.
  *  5. GUARD del archivo del agente: declara EXACTAMENTE una URL de tareas, y es
- *     la de producción. El parser elige por POSICIÓN, así que una segunda URL
+ *     la declarada en el agente. El parser elige por POSICIÓN, así que una segunda URL
  *     volvería a habilitar el enrutado silencioso de la credencial al host de
- *     desarrollo (ver `odd/tasks/app-only-tasks.md`, S3).
+ *     desarrollo.
  *
  * Uso: `node scripts/gizmo-tasks.test.js`
  */
@@ -156,7 +156,7 @@ step('seguridad: el resumen no incluye tokens ni URLs', () => {
   }
 });
 
-// --- GUARD del archivo del agente (ver S3 en odd/tasks/app-only-tasks.md) ---
+// --- GUARD del archivo del agente ---
 step('GUARD: agents/gizmo.md declara EXACTAMENTE una URL de tareas', () => {
   const urls = extractTaskUrls(fs.readFileSync(AGENT_FILE, 'utf8'));
   assert.equal(
@@ -166,10 +166,10 @@ step('GUARD: agents/gizmo.md declara EXACTAMENTE una URL de tareas', () => {
   );
 });
 
-step('GUARD: la única URL de tareas es la de PRODUCCIÓN, no la de desarrollo', () => {
+step('GUARD: la única URL de tareas es la declarada en el agente', () => {
   const [url] = extractTaskUrls(fs.readFileSync(AGENT_FILE, 'utf8'));
   assert.ok(!url.includes('/dev/'), `la URL no puede ser la instancia de desarrollo: ${url}`);
-  assert.ok(url.includes('api.example.com'), `debe ser la API de producción: ${url}`);
+  assert.ok(url.includes('api.example.com'), `debe ser la API declarada en el agente: ${url}`);
 });
 
 step('GUARD: el archivo del agente no usa el token de DEMO', () => {

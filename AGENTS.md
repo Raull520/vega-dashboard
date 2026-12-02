@@ -187,8 +187,7 @@ armada con el matiz de los neutros (el canvas es el más oscuro de las superfici
 las tarjetas/paneles suben un escalón), **verificando contraste** de texto y
 acentos.
 Su salida vive entre los marcadores `@generated:palettes:start/end` en
-`style.css` (**no se edita a mano**; ver
-`odd/tasks/palette-recuration.md`). Se regenera con
+`style.css` (**no se edita a mano**). Se regenera con
 `npm run generate:palettes` (`frontend/scripts/generate-palettes.mjs`); tiene un
 modo `--audit` que reporta ramp, croma, elevación y choque de matiz. La curaduría
 vigente vive **entera** en `NEW_PALETTES` (el único listado de curación): cada
